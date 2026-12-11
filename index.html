@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; media-src 'self' blob: mediastream:; img-src 'self' data: blob:">
+<title>Through the Storm</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0a1520; color: #e3eef6; font: 16px/1.5 system-ui, sans-serif; overflow: hidden; }
+  .screen { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; }
+  .screen.on { display: flex; }
+  .panel.wide { max-width: 1180px; display: grid; grid-template-columns: 1.15fr 1fr; gap: 34px; }
+  .panel.wide .col { min-width: 0; }
+  .small { font-size: 14px; line-height: 1.45; padding-left: 18px; }
+  .choices { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 14px; }
+  .buttons { display: flex; flex-direction: column; gap: 10px; margin: 14px 0; }
+  .buttons button { font-size: 17px; padding: 11px 16px; text-align: left; }
+  details { margin: 8px 0 12px; }
+  summary { cursor: pointer; color: #9fc3dd; }
+  @media (max-width: 980px) { .panel.wide { grid-template-columns: 1fr; } }
+  .panel { background: rgba(10, 24, 36, 0.92); border: 1px solid #2c4b63; border-radius: 10px; padding: 26px 32px; max-width: 760px; width: 92%; max-height: 92vh; overflow: auto; }
+  h1 { margin: 0 0 6px; font-size: 30px; letter-spacing: 0.5px; }
+  h2 { margin: 18px 0 6px; font-size: 17px; color: #9cc4e0; }
+  p, li { color: #c9dbe8; }
+  ul { padding-left: 20px; margin: 6px 0; }
+  button { font: inherit; background: #1f4a6b; color: #f0f7fc; border: 1px solid #3a6f96; border-radius: 6px; padding: 9px 16px; cursor: pointer; margin: 4px 6px 4px 0; }
+  button:hover { background: #2a5e86; }
+  button.primary { background: #2f7d4f; border-color: #4aa36f; }
+  button.primary:hover { background: #379360; }
+  button.quiet { background: transparent; border-color: #2c4b63; color: #9cb6c9; font-size: 14px; padding: 6px 10px; }
+  select, input[type=password] { font: inherit; background: #0f2233; color: #e3eef6; border: 1px solid #2c4b63; border-radius: 5px; padding: 4px 8px; }
+  label { display: inline-block; margin: 4px 14px 4px 0; color: #c9dbe8; }
+  .row { margin: 8px 0; }
+  .note { font-size: 14px; color: #8fa9bc; }
+  .warn { color: #ffcf7a; }
+  #msg { min-height: 22px; }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); display: none; gap: 18px; align-items: center; background: rgba(5, 14, 22, 0.55); padding: 6px 16px; border-radius: 8px; font-size: 14px; }
+  #hud.on { display: flex; }
+  .bar { width: 130px; height: 10px; background: #1b2f40; border-radius: 5px; overflow: hidden; }
+  .bar > div { height: 100%; background: #7fb8e0; width: 100%; }
+  #hullBar > div { background: #d9a35b; }
+  #steerBar { position: relative; width: 120px; height: 10px; background: #1b2f40; border-radius: 5px; }
+  #steerDot { position: absolute; top: -3px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: #ffe066; left: 50%; }
+  #tourCaption { position: fixed; top: 66px; left: 50%; transform: translateX(-50%); max-width: min(920px, 90vw); display: none; gap: 12px; align-items: baseline;
+    background: rgba(5, 14, 22, 0.8); border-left: 4px solid #ffd36b; padding: 8px 16px; border-radius: 6px; font-size: 19px; line-height: 1.4; }
+  #tourCaption.on { display: flex; animation: capIn 0.4s ease-out; }
+  #tourCaption .tag { font-size: 12px; letter-spacing: 1px; color: #ffd36b; }
+  @keyframes capIn { from { opacity: 0; transform: translate(-50%, -6px); } to { opacity: 1; transform: translate(-50%, 0); } }
+  #sampleTag { position: fixed; top: 12px; left: 12px; background: #7a2f2f; color: #fff; padding: 2px 12px; border-radius: 4px; font-size: 13px; letter-spacing: 1px; display: none; }
+  #toast { position: fixed; bottom: 170px; left: 50%; transform: translateX(-50%); background: rgba(5, 14, 22, 0.75); padding: 10px 20px; border-radius: 8px; font-size: 20px; display: none; text-align: center; max-width: 80%; }
+  #preview { width: 100%; max-height: 46vh; background: #000; transform: scaleX(-1); border-radius: 6px; }
+  .big { font-size: 26px; text-align: center; }
+  /* The calibration text sits just under the dot and moves with it, so it can be read without
+     looking away from the dot. */
+  #calibBox { position: fixed; top: calc(50% + 34px); width: 380px; text-align: center; font-size: 18px; line-height: 1.4; transition: left 0.25s; background: rgba(5, 14, 22, 0.78); padding: 8px 14px; border-radius: 8px; box-sizing: border-box; }
+  #calibBox p { margin: 4px 0; }
+  #calibHint:empty { display: none; }
+  #calibDot { position: fixed; top: 50%; width: 36px; height: 36px; margin: -18px 0 0 -18px; border-radius: 50%; background: #ffe066; box-shadow: 0 0 0 7px rgba(255, 224, 102, 0.25), 0 0 26px rgba(255, 224, 102, 0.6); display: none; }
+  #ring { width: 140px; height: 140px; margin: 16px auto; border-radius: 50%; background: conic-gradient(#7fb8e0 calc(var(--p, 0) * 1%), #1b2f40 0); display: flex; align-items: center; justify-content: center; }
+  #ring > div { width: 110px; height: 110px; border-radius: 50%; background: #0a1826; display: flex; align-items: center; justify-content: center; font-size: 22px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  td, th { padding: 4px 8px; border-bottom: 1px solid #1f3547; text-align: left; }
+  #pause { background: rgba(4, 10, 16, 0.6); }
+  #eta { color: #cfe3f3; min-width: 92px; }
+  #cargoCount { color: #ffd36b; white-space: nowrap; }
+  /* Signals panel: bottom centre, so reading it does not steer the ship (only left/right gaze steers). */
+  .bar.cause { width: 70px; }
+  .bar.cause div { transition: width 0.4s, background 0.4s; }
+  .effect { font-size: 13px; color: #9cc4e0; margin-top: 2px; }
+  .effect.up { color: #ffb36b; }
+  .effect.down { color: #7fe0b0; }
+  /* Gust: white streaks sweep across the screen in the push direction. */
+  #gustFx { position: fixed; inset: 0; pointer-events: none; opacity: 0;
+    background: repeating-linear-gradient(176deg, transparent 0 34px, rgba(235, 245, 255, 0.38) 34px 37px, transparent 36px 90px); }
+  #gustFx.go-right { animation: gustR 0.9s ease-out; }
+  #gustFx.go-left { animation: gustL 0.9s ease-out; }
+  @keyframes gustR { 0% { opacity: 0; transform: translateX(-12%); } 20% { opacity: 1; } 100% { opacity: 0; transform: translateX(14%); } }
+  @keyframes gustL { 0% { opacity: 0; transform: translateX(12%); } 20% { opacity: 1; } 100% { opacity: 0; transform: translateX(-14%); } }
+  /* Cause -> effect notes ("Sharp breath -> gust"), above the signals panel. */
+  #causeNote { position: fixed; bottom: 128px; left: 50%; transform: translateX(-50%); padding: 6px 16px; border-radius: 8px; font-size: 18px; background: rgba(5, 14, 22, 0.72); display: none; white-space: nowrap; }
+  #causeNote.up { color: #ffc58a; }
+  #causeNote.down { color: #9ff0c6; }
+  #instruments { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); display: none; gap: 10px; align-items: stretch; background: rgba(5, 14, 22, 0.6); padding: 8px; border-radius: 10px; }
+  #instruments.on { display: flex; }
+  #cam { width: 192px; height: 108px; object-fit: cover; transform: scaleX(-1); border-radius: 6px; background: #000; }
+  #camNote { width: 192px; height: 108px; display: none; align-items: center; justify-content: center; border-radius: 6px; background: #13202b; color: #8fa9bc; font-size: 13px; text-align: center; }
+  .gauge { width: 230px; display: flex; flex-direction: column; justify-content: space-between; }
+  .gauge .label { font-size: 13px; color: #9cc4e0; display: flex; justify-content: space-between; }
+  .gauge .value { color: #f0f7fc; font-size: 15px; }
+  #breathWave { width: 230px; height: 80px; display: block; }
+  #pulseBox { width: 120px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  #heart { font-size: 34px; color: #e05a6a; line-height: 1; transition: transform 0.12s ease-out; }
+  #pulseValue { font-size: 15px; }
+</style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <span>Storm</span><div class="bar" id="stormBar"><div></div></div>
+    <span>Hull</span><div class="bar" id="hullBar"><div></div></div>
+    <span id="steerLabel">Eyes</span><div id="steerBar"><div id="steerDot"></div></div>
+    <span title="Wind strength: set by your breathing">Wind</span><div class="bar cause" id="windBar"><div></div></div>
+    <span id="waveLabel" title="Wave height: set by your pulse">Waves</span><div class="bar cause" id="waveBar"><div></div></div>
+    <span id="clock">0:00</span>
+    <span id="eta"></span>
+    <span id="cargoCount" title="Lost cargo picked up (a small bonus)">Cargo 0</span>
+  </div>
+  <div id="sampleTag">SAMPLE RECORDING</div>
+  <div id="tourCaption"><span class="tag">TOUR</span><span id="tourText"></span></div>
+  <div id="instruments">
+    <video id="cam" autoplay muted playsinline></video>
+    <div id="camNote">Sample recording<br>(no video is stored)</div>
+    <div class="gauge">
+      <div class="label"><span>Breathing</span><span class="value" id="rateValue">–</span></div>
+      <canvas id="breathWave" width="230" height="80"></canvas>
+      <div class="effect" id="windEffect">→ wind: –</div>
+    </div>
+    <div id="pulseBox">
+      <div id="heart">♥</div>
+      <div class="label">Pulse</div>
+      <div class="value" id="pulseValue">off</div>
+      <div class="effect" id="waveEffect">→ waves: –</div>
+    </div>
+  </div>
+  <div id="toast"></div>
+  <div id="gustFx"></div>
+  <div id="causeNote"></div>
+
+  <section class="screen on" id="consent">
+    <div class="panel wide">
+      <div class="col">
+        <h1>Through the Storm</h1>
+        <p><b>Your goal: calm the storm by calming yourself.</b> Your body sets the weather: calm breathing calms the wind, and a calm pulse calms the waves. The calmer you are, the sooner the sea is calm.</p>
+        <p>While you calm down, you play: steer the ship with your <b>eyes</b>, keep clear of rocks, waves and lightning, and pick up <b>lost cargo</b> (yellow crates) for a small bonus. The storm also fades by itself, so every voyage ends in a calm sea.</p>
+        <h2>Camera and your data</h2>
+        <ul class="small">
+          <li>The camera starts only when you press <b>Sail with the camera</b>. It runs only during the voyage set-up and the voyage.</li>
+          <li>The Presage SmartSpectra SDK reads your eye position, breathing, talking and (only if you tick the box) your pulse. No video is saved or sent by this game. Signal values stay in memory and are dropped when the voyage ends.</li>
+          <li>The SDK contacts Presage servers, for example to check the API key. SDK telemetry is <b>off</b> unless you tick the box (this session only). <span class="note">See Presage's telemetry and privacy page: smartspectra.presagetech.com/docs/telemetry-and-privacy</span></li>
+          <li>Saved on this computer: your logbook (date, settings, time, hits, score — no body values) and your settings. <b>Delete my data</b> removes both.</li>
+          <li>A technical log of the last session (camera speed, errors, eye calibration quality — no body values) is kept on this computer to help fix problems. Delete my data removes it too.</li>
+          <li>During the voyage a small panel shows your camera picture, your breathing and (if on) your pulse. It is only shown, not saved. You can turn it off in the settings.</li>
+          <li>This is a game, not a medical device. The numbers are estimates and say nothing about your health. Breathe normally at any time; if you feel dizzy or unwell, stop and rest.</li>
+        </ul>
+      </div>
+      <div class="col">
+        <h2>Before you sail</h2>
+        <div class="choices">
+          <label><input type="checkbox" id="optPulse"> <b>Use my pulse</b> for the waves and the ship's pulse lamp (optional)</label>
+          <label><input type="checkbox" id="setGuide"> Lighthouse breathing guide (breathe with the light to calm the storm faster)</label>
+          <label><input type="checkbox" id="optTelemetry"> Allow SDK telemetry for this session</label>
+        </div>
+        <div class="row" id="keyRow" hidden>
+          <span class="warn">No SmartSpectra API key yet.</span>
+          <input type="password" id="keyInput" placeholder="paste your API key" size="30">
+          <button id="keySave">Save key</button>
+          <span class="note">Kept encrypted on this computer. Get one at physiology.presagetech.com</span>
+        </div>
+        <div class="buttons">
+          <button class="primary" id="goCamera">Sail with the camera</button>
+          <button id="goKeyboard">Play with keyboard only</button>
+          <button id="goSample">Guided tour (no camera)</button>
+        </div>
+        <details>
+          <summary>Settings</summary>
+          <div class="choices">
+            <label>Storm length <select id="setLength"><option value="short">Short (2 min)</option><option value="normal">Normal (4 min)</option><option value="long">Long (6 min)</option></select></label>
+            <label>Calm help <select id="setHelp"><option value="off">Off</option><option value="normal">Normal</option><option value="strong">Strong</option></select></label>
+            <label>Steering sensitivity <select id="setSens"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+            <label><input type="checkbox" id="setHead"> Steer with eyes and head (off: eyes only)</label>
+            <label>Sound <select id="setSound"><option value="off">Off</option><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select> <span class="note">(M mutes during play)</span></label>
+            <label><input type="checkbox" id="setSignals"> Show camera and signals during the voyage</label>
+            <label><input type="checkbox" id="setReduced"> Reduced motion</label>
+          </div>
+        </details>
+        <div class="row">
+          <button class="quiet" id="showLog">Logbook</button>
+          <button class="quiet" id="deleteData">Delete my data</button>
+          <button class="quiet" id="forgetKey">Forget API key</button>
+          <button class="quiet" id="quit">Quit</button>
+        </div>
+        <div id="msg" class="note"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="screen" id="framing">
+    <div class="panel">
+      <h2>Sit so the camera sees your face, shoulders and upper chest</h2>
+      <video id="preview" autoplay muted playsinline></video>
+      <p class="big" id="framingText">Starting the camera…</p>
+      <p class="note">Esc: back to the menu</p>
+    </div>
+  </section>
+
+  <section class="screen" id="calibrate">
+    <div id="calibBox">
+      <p id="calibText">Look at the yellow dot.</p>
+      <p class="warn" id="calibHint"></p>
+    </div>
+  </section>
+  <div id="calibDot"></div>
+
+  <section class="screen" id="checkin">
+    <div class="panel" style="text-align: center; max-width: 520px;">
+      <h2>In the harbour</h2>
+      <p>Breathe normally for 10 seconds. The ship learns what <i>calm</i> is for you.</p>
+      <div id="ring"><div id="ringText">10</div></div>
+      <p class="note" id="checkinNote"></p>
+    </div>
+  </section>
+
+  <section class="screen" id="pause">
+    <div class="panel" style="text-align: center; max-width: 560px;">
+      <h2 id="pauseTitle">Paused</h2>
+      <p class="big" id="pauseText"></p>
+      <p class="note">Space: continue · Esc: back to the menu</p>
+    </div>
+  </section>
+
+  <section class="screen" id="logbook">
+    <div class="panel">
+      <h1 id="logTitle">Logbook</h1>
+      <div id="logResult"></div>
+      <h2>Past voyages</h2>
+      <div id="logTable"></div>
+      <p class="note" id="logPath"></p>
+      <button class="primary" id="again">Sail again</button>
+      <button id="toMenu">Menu</button>
+    </div>
+  </section>
+
+  <script src="dist/game.bundle.js"></script>
+</body>
+</html>

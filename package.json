@@ -1,0 +1,23 @@
+{
+  "name": "through-the-storm",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Through the Storm: steer a ship through a storm with your eyes; calm breathing and a calm pulse calm the storm. Built with the Presage SmartSpectra SDK.",
+  "main": "main.js",
+  "scripts": {
+    "build": "esbuild src/game.js --bundle --outfile=dist/game.bundle.js --platform=browser --format=iife --log-level=warning",
+    "start": "npm run build && electron .",
+    "smoke": "npm run build && electron . --smoke",
+    "test": "node --test test/",
+    "eval-probe": "node tools/eval-probe.js"
+  },
+  "dependencies": {
+    "@smartspectra/node-sdk": "3.5.0",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "electron": "43.2.0",
+    "esbuild": "^0.25.0"
+  }
+}
