@@ -1,5 +1,8 @@
 # Through the Storm
 
+[![test](https://github.com/valbarov/through-the-storm/actions/workflows/test.yml/badge.svg)](https://github.com/valbarov/through-the-storm/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 **Calm the storm by calming yourself.** Steer a small sailing ship through a storm with your
 **eyes**, while your body sets the weather: calm breathing calms the wind, and a calm pulse
 (optional) calms the waves. A lighthouse shows a slow breathing pace you can follow. The storm
