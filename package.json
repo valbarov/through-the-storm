@@ -4,6 +4,18 @@
   "private": true,
   "license": "MIT",
   "description": "Through the Storm: steer a ship through a storm with your eyes; calm breathing and a calm pulse calm the storm. Built with the Presage SmartSpectra SDK.",
+  "author": "Vadim Albarov",
+  "homepage": "https://github.com/valbarov/through-the-storm#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/valbarov/through-the-storm.git"
+  },
+  "bugs": {
+    "url": "https://github.com/valbarov/through-the-storm/issues"
+  },
+  "engines": {
+    "node": ">=24"
+  },
   "main": "main.js",
   "scripts": {
     "build": "esbuild src/game.js --bundle --outfile=dist/game.bundle.js --platform=browser --format=iife --log-level=warning",
