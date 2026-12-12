@@ -83,7 +83,7 @@ test('the result has no body values', () => {
     const v = createVoyage({ seed: 8, stormLengthS: 60 });
     sail(v, { steer: 0, breathTension: 0, tension: 0 });
     const keys = Object.keys(result(v)).sort();
-    assert.deepStrictEqual(keys, ['cargo', 'gusts', 'hits', 'hull', 'inStepS', 'score', 'stormLengthS', 'timeToCalmS']);
+    assert.deepStrictEqual(keys, ['cargo', 'control', 'gatesOk', 'gatesTotal', 'gusts', 'hits', 'hull', 'inStepS', 'score', 'stormLengthS', 'timeToCalmS']);
 });
 
 test('breathing in step with the guide ends the storm sooner, cuts wind and hazards, and is logged', () => {
@@ -105,21 +105,18 @@ test('breathing in step with the guide ends the storm sooner, cuts wind and haza
     assert.ok(b.wind < a.wind * 0.6);
 });
 
-test('a rough sea (tense pulse) brings more and wider rogue waves', () => {
-    const run = (pulseTension) => {
-        const v = createVoyage({ seed: 9, stormLengthS: 600, calmHelp: 0 });
-        const widths = [];
+test('no rogue waves (removed 2026-12-11): a tense pulse only raises the sea', () => {
+    for (const control of ['eyes', 'breath']) {
+        const v = createVoyage({ seed: 9, stormLengthS: 600, calmHelp: 0, control });
         let i = 0;
-        while (v.time < 300) {
-            step(v, 1 / 30, { steer: Math.sin(i++ / 50), breathTension: 0.5, pulseTension, tension: 0.5 });
-            for (const h of v.hazards) if (h.type === 'wave' && h.age === 1 / 30) widths.push(h.halfWidth);
+        let waves = 0;
+        while (v.time < 200) {
+            step(v, 1 / 30, { steer: Math.sin(i++ / 50), shipX: 0, breathTension: 0.5, pulseTension: 1, tension: 0.5 });
+            assert.ok(!v.hazards.some((h) => h.type === 'wave'), control);
+            waves = Math.max(waves, v.waves);
         }
-        return { n: widths.length, w: widths.reduce((a, b) => a + b, 0) / Math.max(1, widths.length) };
-    };
-    const calm = run(0);
-    const tense = run(1);
-    assert.ok(tense.n > calm.n * 2, `${tense.n} vs ${calm.n}`);
-    assert.ok(tense.w > calm.w + 4, `${tense.w} vs ${calm.w}`);
+        assert.ok(waves > 0.9);
+    }
 });
 
 test('a lightning strike keeps its clock after hitting the ship (the bolt fades, the hazard goes)', () => {

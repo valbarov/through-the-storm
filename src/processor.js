@@ -18,7 +18,7 @@
 'use strict';
 
 const { mapGaze, Smoother, EAR_CLOSED } = require('./gaze');
-const { BreathDetector, CheckIn, TensionModel, GuideSync, median } = require('./calm');
+const { BreathDetector, CheckIn, TensionModel, GuideSync, ChestPosition, detectSign, median } = require('./calm');
 
 const STEER_TAU_MS = 120;        // probe: 150 ms gave 543-642 ms delay; calibration now spans only
                                  // the middle half of the screen, so the raw value is noisier
@@ -39,10 +39,15 @@ function deadzone(v, dz, full = 1) {
 
 class SignalProcessor {
     /**
-     * options: { usePulse, breathSign (+1/-1), sensitivity (0.5..2) }
+     * options: { usePulse, breathSign (+1/-1), sensitivity (0.5..2), control ('breath' | 'eyes') }
+     * Breath mode: the chest level steers (breathPos), the eyes set the wind (steer), no gusts.
      */
-    constructor({ usePulse = false, breathSign = 1, sensitivity = 1 } = {}) {
+    constructor({ usePulse = false, breathSign = 1, sensitivity = 1, control = 'eyes' } = {}) {
         this.usePulse = usePulse;
+        this.control = control;
+        this.chestPos = new ChestPosition({ sign: breathSign });
+        this.cues = null;              // breath mode check-in: { start, periodMs, count }
+        this.signCheck = null;         // { sign, r, lagMs } from the cues
         this.sensitivity = sensitivity;
         this.calibration = null;
         this.breath = new BreathDetector({ sign: breathSign });
@@ -76,6 +81,13 @@ class SignalProcessor {
 
     beginCheckIn() {
         this.checkIn = new CheckIn();
+        this.checkInStart = this.lastT || null;
+        this.cues = null;
+    }
+
+    /** Breath mode check-in: breathing cues start at t (to find which way is "in"). */
+    startCues(t, periodMs, count) {
+        this.cues = { start: t, periodMs, count };
     }
 
     /** Ends the check-in, applies the baseline and returns it. */
@@ -85,8 +97,33 @@ class SignalProcessor {
         if (!ci) return null;
         const baseline = ci.result(this.breath.ownRate());
         if (!this.usePulse) baseline.pulse = null;
+        if (this.cues) {
+            // Which way is "in": the trace against the cues. Unclear: keep the SDK's way.
+            const c = this.cues;
+            this.signCheck = detectSign(this.chestPos.samples, c.start, c.periodMs, c.count);
+            if (this.signCheck.sign < 0) {
+                this.setBreathSign(-this.breathSign);
+                baseline.peaks = [];
+            }
+        }
+        if (this.control === 'breath') {
+            const t1 = this.lastT;
+            const t0 = this.checkInStart ?? t1 - 20000;
+            const period = Number.isFinite(baseline.breathRate) && baseline.breathRate > 0 ? 60000 / baseline.breathRate : 5000;
+            const depth = this.chestPos.estimateDepth(t0, t1, period);
+            this.chestPos.setDepth(depth);
+            baseline.depth = depth;
+        }
+        this.cues = null;
         this.applyBaseline(baseline);
         return baseline;
+    }
+
+    setBreathSign(sign) {
+        this.breathSign = sign;
+        this.breath.setSign(sign);
+        this.guide.sign = sign;
+        this.chestPos.setSign(sign);
     }
 
     applyBaseline(baseline) {
@@ -120,18 +157,19 @@ class SignalProcessor {
                 this.trail.push({ t: s.t, v: s.v });
                 while (this.trail.length && this.trail[0].t < s.t - TRAIL_MS) this.trail.shift();
                 this.guide.push(s.t, s.v);
+                this.chestPos.push(s.t, s.v);
                 const ev = this.breath.push(s.t, s.v);
                 if (!ev) break;
-                if (this.checkIn) this.checkIn.addInhale(ev);
+                if (this.checkIn && !this.cues) this.checkIn.addInhale(ev); // cued breaths are not the normal ones
                 this.events.push({ type: 'inhale', t: s.t, sharp: ev.sharp });
-                if (ev.sharp && this.voyage && this.valid.ok && !this.talking) {
+                if (ev.sharp && this.voyage && this.valid.ok && !this.talking && this.control !== 'breath') {
                     this.events.push({ type: 'gust', t: s.t, strength: clamp((ev.ratio - 1) / 2, 0.3, 1) });
                 }
                 break;
             }
             case 'rate':
                 this.rate = { t: s.t, v: s.v, stable: Boolean(s.stable) };
-                if (this.checkIn) this.checkIn.addRate(s.v, s.stable);
+                if (this.checkIn && !this.cues) this.checkIn.addRate(s.v, s.stable);
                 break;
             case 'pulse':
                 if (!this.usePulse) break;
@@ -187,6 +225,8 @@ class SignalProcessor {
         const pulseFresh = this.usePulse && this.pulse && t - this.pulse.t <= RATE_FRESH_MS && this.pulse.stable;
         const sync = this.guide.update(t, this.valid.ok && !this.talking);
         this.lateBaseline(t, rate);
+        this.lateDepth(t, rate);
+        const breathPos = this.valid.ok ? this.chestPos.value(t) : (this.chestPos.value(t), null);
         const tens = this.tension.update(t, {
             rate,
             cv: this.breath.intervalCv(),
@@ -218,6 +258,7 @@ class SignalProcessor {
             rate: Number.isFinite(rate) ? rate : null,
             pulse: this.lastStablePulse && t - this.lastStablePulse.t <= 10000 ? this.lastStablePulse.v : null,
             chest: this.chestNow(t),
+            breathPos,                         // breath mode: -1.8..1.8 (null: hold course)
         };
         return this.out;
     }
@@ -232,6 +273,15 @@ class SignalProcessor {
             if (!last || last.t !== this.lastStablePulse.t) this.latePulses.push(this.lastStablePulse);
             if (this.latePulses.length >= 3) this.tension.fillBaseline({ pulse: median(this.latePulses.map((p) => p.v)) });
         }
+    }
+
+    /** Breath mode: a breath depth the check-in missed is learned from the first 12 s of trace. */
+    lateDepth(t, rate) {
+        if (this.control !== 'breath' || this.chestPos.depth > 0 || !this.voyage) return;
+        if (this.voyageStart == null) this.voyageStart = t;
+        if (t - this.voyageStart < 12000) return;
+        const period = Number.isFinite(rate) && rate > 0 ? 60000 / rate : 5000;
+        this.chestPos.setDepth(this.chestPos.estimateDepth(t - 12000, t, period));
     }
 
     /**

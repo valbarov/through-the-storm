@@ -46,6 +46,12 @@
     background: rgba(5, 14, 22, 0.8); border-left: 4px solid #ffd36b; padding: 8px 16px; border-radius: 6px; font-size: 19px; line-height: 1.4; }
   #tourCaption.on { display: flex; animation: capIn 0.4s ease-out; }
   #tourCaption .tag { font-size: 12px; letter-spacing: 1px; color: #ffd36b; }
+  #calmBanner { position: fixed; top: 30%; left: 50%; transform: translate(-50%, -50%); display: none; text-align: center; padding: 22px 40px; border-radius: 14px;
+    background: rgba(8, 24, 36, 0.62); border: 1px solid rgba(255, 220, 140, 0.45); box-shadow: 0 0 40px rgba(255, 210, 120, 0.25); pointer-events: none; }
+  #calmBanner.on { display: block; animation: bannerIn 1.6s ease-out; }
+  #calmBanner h2 { margin: 0 0 6px; font-size: 40px; color: #ffe3a3; font-weight: 600; }
+  #calmBanner p { margin: 0; font-size: 22px; }
+  @keyframes bannerIn { from { opacity: 0; transform: translate(-50%, -44%); } to { opacity: 1; transform: translate(-50%, -50%); } }
   @keyframes capIn { from { opacity: 0; transform: translate(-50%, -6px); } to { opacity: 1; transform: translate(-50%, 0); } }
   #sampleTag { position: fixed; top: 12px; left: 12px; background: #7a2f2f; color: #fff; padding: 2px 12px; border-radius: 4px; font-size: 13px; letter-spacing: 1px; display: none; }
   #toast { position: fixed; bottom: 170px; left: 50%; transform: translateX(-50%); background: rgba(5, 14, 22, 0.75); padding: 10px 20px; border-radius: 8px; font-size: 20px; display: none; text-align: center; max-width: 80%; }
@@ -107,6 +113,7 @@
     <span id="cargoCount" title="Lost cargo picked up (a small bonus)">Cargo 0</span>
   </div>
   <div id="sampleTag">SAMPLE RECORDING</div>
+  <div id="calmBanner"><h2 id="bannerTitle"></h2><p id="bannerText"></p></div>
   <div id="tourCaption"><span class="tag">TOUR</span><span id="tourText"></span></div>
   <div id="instruments">
     <video id="cam" autoplay muted playsinline></video>
@@ -131,14 +138,14 @@
     <div class="panel wide">
       <div class="col">
         <h1>Through the Storm</h1>
-        <p><b>Your goal: calm the storm by calming yourself.</b> Your body sets the weather: calm breathing calms the wind, and a calm pulse calms the waves. The calmer you are, the sooner the sea is calm.</p>
-        <p>While you calm down, you play: steer the ship with your <b>eyes</b>, keep clear of rocks, waves and lightning, and pick up <b>lost cargo</b> (yellow crates) for a small bonus. The storm also fades by itself, so every voyage ends in a calm sea.</p>
+        <p><b>Your goal: calm the storm by calming yourself.</b> You steer the ship with your <b>breath</b>: breathe in and it sails right, breathe out and it sails left. Sail through the gaps in the rocks. The gaps come further apart, so you must breathe slower to pass them: deeper at first, then lighter, until your breathing is calm and the storm breaks up.</p>
+        <p>Your <b>eyes turn the wind</b>: look left or right to blow floating wreckage off your path. A calm pulse (optional) calms the waves. Pick up <b>lost cargo</b> (yellow crates) between the gaps for a small bonus. The storm also ends by itself after the storm length, so every voyage ends in a calm sea. (Prefer to steer with your eyes? Change it under Settings.)</p>
         <h2>Camera and your data</h2>
         <ul class="small">
           <li>The camera starts only when you press <b>Sail with the camera</b>. It runs only during the voyage set-up and the voyage.</li>
           <li>The Presage SmartSpectra SDK reads your eye position, breathing, talking and (only if you tick the box) your pulse. No video is saved or sent by this game. Signal values stay in memory and are dropped when the voyage ends.</li>
           <li>The SDK contacts Presage servers, for example to check the API key. SDK telemetry is <b>off</b> unless you tick the box (this session only). <span class="note">See Presage's telemetry and privacy page: smartspectra.presagetech.com/docs/telemetry-and-privacy</span></li>
-          <li>Saved on this computer: your logbook (date, settings, time, hits, score — no body values) and your settings. <b>Delete my data</b> removes both.</li>
+          <li>Saved on this computer: your logbook (date, mode, settings, time to calm, hits, hull, cargo, gusts, time in step or breaths through the gaps, score — no breathing rate, pulse or other body values) and your settings. <b>Delete my data</b> removes both.</li>
           <li>A technical log of the last session (camera speed, errors, eye calibration quality — no body values) is kept on this computer to help fix problems. Delete my data removes it too.</li>
           <li>During the voyage a small panel shows your camera picture, your breathing and (if on) your pulse. It is only shown, not saved. You can turn it off in the settings.</li>
           <li>This is a game, not a medical device. The numbers are estimates and say nothing about your health. Breathe normally at any time; if you feel dizzy or unwell, stop and rest.</li>
@@ -165,7 +172,9 @@
         <details>
           <summary>Settings</summary>
           <div class="choices">
-            <label>Storm length <select id="setLength"><option value="short">Short (2 min)</option><option value="normal">Normal (4 min)</option><option value="long">Long (6 min)</option></select></label>
+            <label>Steer the ship with <select id="setControl"><option value="breath">Breath (in: right, out: left; eyes turn the wind)</option><option value="eyes">Eyes</option></select></label>
+            <label><input type="checkbox" id="setPath"> Breath mode: show the path as a light on the water (easier)</label>
+            <label>Storm length (the longest it lasts) <select id="setLength"><option value="short">Short (2 min)</option><option value="normal">Normal (4 min)</option><option value="long">Long (6 min)</option></select></label>
             <label>Calm help <select id="setHelp"><option value="off">Off</option><option value="normal">Normal</option><option value="strong">Strong</option></select></label>
             <label>Steering sensitivity <select id="setSens"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
             <label><input type="checkbox" id="setHead"> Steer with eyes and head (off: eyes only)</label>
@@ -205,7 +214,7 @@
   <section class="screen" id="checkin">
     <div class="panel" style="text-align: center; max-width: 520px;">
       <h2>In the harbour</h2>
-      <p>Breathe normally for 10 seconds. The ship learns what <i>calm</i> is for you.</p>
+      <p id="checkinText">Breathe normally for 10 seconds. The ship learns what <i>calm</i> is for you.</p>
       <div id="ring"><div id="ringText">10</div></div>
       <p class="note" id="checkinNote"></p>
     </div>

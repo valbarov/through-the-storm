@@ -4,13 +4,13 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { mixLevels, rogueNear, VOLUMES, BowSplash } = require('../src/audio');
 
-test('sound mix: a rough storm is loud with rain and wind; the calm sea is quiet with a pad and birds', () => {
+test('sound mix: a rough storm is loud with rain and wind; the calm sea is quiet with birds and no tone', () => {
     const storm = mixLevels({ screen: 'voyage', phase: 'storm', S: 1, wind: 0.9, waves: 0.9 });
     const calm = mixLevels({ screen: 'voyage', phase: 'ending', S: 0, wind: 0.05, waves: 0.05, ending: 0.8 });
     assert.ok(storm.rain > 0.25 && storm.wind > 0.25 && storm.sea > 0.3);
     assert.ok(calm.rain < 0.05 && calm.wind < 0.05);
-    assert.ok(calm.pad > 0.03 && calm.birds > 0.5);
-    assert.strictEqual(storm.pad, 0);
+    assert.ok(calm.birds > 0.5);
+    assert.ok(!('pad' in calm) && !('pad' in storm), 'no steady chord (removed: monotonous)');
 });
 
 test('sound mix: wind follows the wind (breathing), sea follows the waves (pulse)', () => {

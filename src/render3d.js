@@ -578,6 +578,7 @@ class Renderer {
         this.buildBirds();
         this.buildLighthouse();
         this.buildLane();
+        this.buildPath();
         this.buildOverlay();
         this.buildShared();
     }
@@ -979,6 +980,63 @@ class Renderer {
         this.scene.add(this.lane);
     }
 
+    /**
+     * Breath mode: the breathing path as a band of light on the water. A strip of rows along z;
+     * each frame its rows are moved onto the path (course.xAt) from just behind the ship ahead.
+     */
+    buildPath() {
+        const ROWS = 120;
+        const COLS = 5;
+        this.pathRows = ROWS;
+        this.pathCols = COLS;
+        const pos = new Float32Array(ROWS * COLS * 3);
+        const uv = new Float32Array(ROWS * COLS * 2);
+        const index = [];
+        for (let r = 0; r < ROWS; r++) {
+            for (let c = 0; c < COLS; c++) {
+                uv[(r * COLS + c) * 2] = c / (COLS - 1);
+                uv[(r * COLS + c) * 2 + 1] = r / (ROWS - 1);
+                if (r < ROWS - 1 && c < COLS - 1) {
+                    const a = r * COLS + c;
+                    index.push(a, a + COLS, a + 1, a + 1, a + COLS, a + COLS + 1);
+                }
+            }
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+        geo.setIndex(index);
+        this.pathMat = this.decalMaterial(3, '#ffe0a0', 0, { additive: true, lift: 0.12 });
+        this.pathMat.side = THREE.DoubleSide;
+        this.path = new THREE.Mesh(geo, this.pathMat);
+        this.path.frustumCulled = false;
+        this.path.visible = false;
+        this.scene.add(this.path);
+    }
+
+    updatePath(v, mood) {
+        const course = v.course;
+        this.path.visible = Boolean(course) && v.phase === 'storm' && Boolean(this.showPath);
+        if (!this.path.visible) return;
+        const pos = this.path.geometry.attributes.position;
+        const z0 = v.ship.z - 6;
+        const len = 130;
+        const half = 3.6;
+        for (let r = 0; r < this.pathRows; r++) {
+            const z = z0 + (len * r) / (this.pathRows - 1);
+            const x = course.xAt(z);
+            // Across the path: perpendicular to its direction, so turns keep their width.
+            const dx = (course.xAt(z + 1) - course.xAt(z - 1)) / 2;
+            const n = Math.hypot(1, dx);
+            for (let c = 0; c < this.pathCols; c++) {
+                const k = (c / (this.pathCols - 1) - 0.5) * 2 * half;
+                pos.setXYZ(r * this.pathCols + c, x + k / n, 0, -(z - (k * dx) / n));
+            }
+        }
+        pos.needsUpdate = true;
+        this.pathMat.uniforms.uOpacity.value = (1.1 + 0.8 * clamp(v.sync || 0, 0, 1)) * (1 + 0.6 * mood);
+    }
+
     buildBirds() {
         this.birds = [];
         const mat = new THREE.MeshBasicMaterial({ color: 0x252a30, side: THREE.DoubleSide, transparent: true, opacity: 0 });
@@ -1033,6 +1091,15 @@ class Renderer {
         this.cargoMat = new THREE.MeshStandardMaterial({ color: 0xf2b42c, roughness: 0.6, emissive: 0x5a3a00, emissiveIntensity: 0.35 });
         this.cargoStrapMat = new THREE.MeshStandardMaterial({ color: 0x3b2716, roughness: 0.8 });
         this.cargoObjs = new Map();
+        // Gap beacons (breath mode gates).
+        this.beaconPoleGeo = new THREE.CylinderGeometry(0.07, 0.09, 2.6, 6);
+        this.beaconPoleMat = new THREE.MeshStandardMaterial({ color: 0x2a2f33, roughness: 0.8 });
+        this.beaconGeo = new THREE.SphereGeometry(0.28, 10, 8);
+        this.beaconRed = new THREE.MeshBasicMaterial({ color: 0xff5040 });
+        this.beaconGreen = new THREE.MeshBasicMaterial({ color: 0x50ff90 });
+        const glowMat = (color) => new THREE.SpriteMaterial({ map: this.dotTex, color, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+        this.beaconGlowRed = glowMat(0xff6050);
+        this.beaconGlowGreen = glowMat(0x60ff9a);
         // Cloud glow where a bolt leaves the cloud base (soft additive sprite, not fogged).
         const c = document.createElement('canvas');
         c.width = c.height = 128;
@@ -1056,15 +1123,32 @@ class Renderer {
     makeHazard(h) {
         const root = new THREE.Group();
         const o = { root, type: h.type, dispose: () => {} };
-        if (h.type === 'rock') {
+        if (h.type === 'rock' || h.type === 'reef') {
+            // Reef: the smaller rocks of a breath-mode gate.
+            const reef = h.type === 'reef';
             const m = new THREE.Mesh(this.rockGeos[h.id % this.rockGeos.length], this.rockMat);
-            m.scale.set(3.3, 2.6 + (h.id % 3) * 0.6, 3.3);
+            const k = reef ? 0.5 : 1;
+            m.scale.set(3.3 * k, (2.6 + (h.id % 3) * 0.6) * (reef ? 0.4 : 1), 3.3 * k); // reef: low, the ship stays in view
             m.rotation.y = h.id * 1.7;
             m.position.y = -0.8;
             const ring = new THREE.Mesh(this.ringGeo, this.ringMat);
             ring.frustumCulled = false;
+            if (reef) ring.scale.setScalar(0.5);
             root.add(m, ring);
             o.ring = ring;
+            if (reef && h.mark) {
+                // A small beacon on the rock at each edge of the gap: red inside, green outside.
+                const green = h.mark === 'outer';
+                const pole = new THREE.Mesh(this.beaconPoleGeo, this.beaconPoleMat);
+                pole.position.y = 1.4;
+                const lamp = new THREE.Mesh(this.beaconGeo, green ? this.beaconGreen : this.beaconRed);
+                lamp.position.y = 2.7;
+                const glow = new THREE.Sprite(green ? this.beaconGlowGreen : this.beaconGlowRed);
+                glow.scale.setScalar(2.6);
+                glow.position.y = 2.7;
+                root.add(pole, lamp, glow);
+            }
+            o.rock = m;
         } else if (h.type === 'debris') {
             const kind = h.id % 3;
             if (kind === 0) {
@@ -1129,9 +1213,14 @@ class Renderer {
             const dist = Math.hypot(x - this.camera.position.x, z - this.camera.position.z);
             const w = waveAt(x, z, t, amp, chop, dist);
             w.y += this.seaLevel;
-            if (h.type === 'rock') {
-                o.root.position.set(x, 0, z);
-                o.ring.position.set(0, 0, 0);
+            if (h.type === 'rock' || h.type === 'reef') {
+                // Gate rocks rise out of the water when they are laid (no pop-in).
+                // Gate rocks rise when laid; passed ones are hidden (they would block the camera
+                // behind the ship, and sunk ones showed dark patches through their foam).
+                const rise = h.type === 'reef' ? 1 - smooth(0, 1.2, h.age || 0) : 0;
+                o.root.position.set(x, -4 * rise, z);
+                o.ring.position.set(0, 4 * rise, 0);
+                o.root.visible = h.type !== 'reef' || h.z > v.ship.z - 3;
             } else if (h.type === 'debris') {
                 o.root.position.set(x, w.y + 0.05, z);
                 o.root.rotation.set(Math.atan2(w.nz, w.ny) * 0.8, o.spinY + t * 0.1, -Math.atan2(w.nx, w.ny) * 0.8);
@@ -1517,7 +1606,7 @@ class Renderer {
         const sunDisc = Math.max(clamp((0.3 - v.S) / 0.3, 0, 1), ending > 0 ? 1 : 0);
 
         // Waves.
-        const amp = 0.12 + 1.75 * Math.pow(clamp(v.waves, 0, 1), 1.15);
+        const amp = 0.12 + 1.05 * Math.pow(clamp(v.waves, 0, 1), 1.15); // was 1.75: no giant seas (user, 2026-12-11)
         const chop = 0.22 + 0.4 * clamp(v.waves, 0, 1);
         this.U.uTime.value = t;
         this.U.uAmp.value = amp;
@@ -1664,7 +1753,9 @@ class Renderer {
         }
         this.bulbGlow.material.opacity *= this.shipFadeNow ?? 1;
         this.bulbLight.intensity *= this.shipFadeNow ?? 1;
-        this.lane.visible = guide != null && (v.sync || 0) > 0.01;
+        this.showPath = Boolean(view && view.showPath);
+        this.updatePath(v, mood);
+        this.lane.visible = !v.course && guide != null && (v.sync || 0) > 0.01;
         this.lane.position.set(sx, 0, sz);
         this.laneMat.uniforms.uOpacity.value = clamp(v.sync || 0, 0, 1) * (0.5 + 0.3 * (guide ?? 0)) * (1 + 0.6 * mood);
 

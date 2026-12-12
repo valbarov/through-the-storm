@@ -11,7 +11,7 @@
 //   22  breathes faster (22/min): the wind rises
 //   50  back to 12/min; sharp breaths at 54 and 60: gusts
 //   64  slow, even breathing (8/min): the wind drops
-//   88  pulse rises to 98: bigger and more rogue waves, the mast lamp blinks faster
+//   88  pulse rises to 98: bigger waves, the mast lamp blinks faster
 //   106 pulse settles; from 116 the breathing follows the lighthouse guide: calm lane, faster calm
 //   ... until the storm ends; the ending caption is shown when the calm sea comes.
 
@@ -131,7 +131,7 @@ const CAPTIONS = [
     { at: V(36), text: 'Yellow crates are lost cargo: sail into them for a small bonus. The goal stays the same: calm the storm.' },
     { at: V(51), text: 'Now a sudden, sharp breath in → a gust pushes the ship sideways (orange mark on the chart).' },
     { at: V(64), text: 'Slow, even breathing → the wind drops. The storm also fades by itself.' },
-    { at: V(88), text: 'The pulse rises → bigger waves and more rogue waves. The mast lamp blinks faster.' },
+    { at: V(88), text: 'The pulse rises → bigger waves. The mast lamp blinks faster.' },
     { at: V(108), text: 'The lighthouse is a breathing guide: breathe in as its light grows, out as it fades. The dashed line on the chart is the same guide.' },
     { at: V(118), text: 'The player now breathes with the lighthouse. Their chest line follows the dashed line.' },
     { at: V(124), text: 'In step → a calm lane opens on the water, the wind softens, and the storm ends sooner.' },

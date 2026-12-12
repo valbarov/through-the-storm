@@ -19,6 +19,60 @@ Core rule, in one line: **the calmer you are, the sooner and the gentler the sto
 - **Measure first, build second.** Days 1-2 test the risky signals and decide go or no-go.
   The numbers go into the article.
 
+## Breath mode (default since 2026-12-11, user decision)
+
+Playtests: steering with the eyes was not comfortable. Now the default control is the breath;
+eye steering stays as a setting ("Steer the ship with: Eyes").
+
+- **Breath steers.** Breathing in moves the ship right, breathing out moves it left. Ship x =
+  chest level x 9 m: `ChestPosition` (src/calm.js) gives 0 in the middle of the breath (middle =
+  (min + max) / 2 over the last 12 s, so posture drift does not move the ship) and +/-1 at the
+  top / bottom of a normal check-in breath. Holding the breath keeps the ship straight.
+- **The rocks are the guide** (user, same day: "let the obstacles force the breath, the user
+  should change the breath pace to avoid them"). The path (src/course.js) is a breathing curve,
+  40% in, 60% out, that is NOT drawn by default (setting "show the path as a light", off). At
+  every turn a gate of low rocks leaves a gap (clear water +/-3.8 m), marked by a red beacon
+  (inside) and a green one (outside). As the path slows, the gaps come further apart, so the
+  player must breathe slower to pass them. Passed gate rocks are hidden (camera view).
+  Warmup: 1 breath at the player's own pace with practice gates (outer walls only, not counted). Slow phase: each good breath (both gaps)
+  makes the next 12% longer, up to 10 s (6/min); depth asked = pace ratio, max 1.5 (never more
+  air per minute than at the start, so no over-breathing); inner and outer walls. Light phase: at
+  6/min each good breath asks 0.1 less depth, down to 0.5; only the outer wall (a lighter breath
+  is fine). Calm: 2 good breaths at 0.5 depth; the storm breaks up in 10 s.
+- **It never pushes.** 2 missed breaths in a row step back by the main cause: too shallow or too
+  deep in the slow phase -> less depth asked (the pace stays); out of step -> the pace goes back;
+  too deep in the light phase -> less light.
+- **Delay.** The probe showed the chest trace half-way up ~1.2-1.4 s after a cue (person + SDK).
+  The check-in ends with 2 cued breaths (ring: in 2.5 s, out 2.5 s); `detectSign` finds the
+  trace direction (flips it if upside down) and the delay. With the path hint on, the
+  lighthouse is a rhythm cue that runs that much ahead of the path; with it off (default) the
+  lamp shows the player's own breath and the player learns to lead the ship. In play, at each turn the ship's track is fitted to the path
+  shifted in time, and the lead moves half way to the best shift (+/-0.8 s search, 0..1.6 s).
+- **Eyes turn the wind** (left / centre / right after the same calibration). The wind does not
+  move the ship; it blows floating wreckage, which drifts in on the path ahead, off the path.
+- **Storm:** the storm length is now a time limit; the path's progress pulls the storm down
+  (S <= 1 - 0.85 x progress), calm breaks it up. No rogue waves (removed in both modes, user:
+  "remove giant waves"; the sea is also lower: amplitude 0.12 + 1.05 x waves^1.15 m, was 1.75); lightning strikes only far off
+  the path; hits do not slow the ship (the path is laid in time at 9 m/s).
+- Pulse (opt-in) still sets the waves. Cargo floats on the path. Logbook: breaths through the
+  gaps (a game result, no body values).
+- Keyboard: hold Space (or Up) = breathe in; arrows turn the wind.
+- Missed-gap notes compare the breathing rate with the path's: "Breathe slower: the gaps are
+  further apart" / "A little faster" / too shallow / too deep.
+- Model check (made-up breather in tests/simulation): following the path's rhythm from 15/min,
+  calm at ~3 min with no rock hits; a learned lead of 1.2 s when 0.3 s was assumed; a player who
+  never breathes deeper still reaches calm (the depth asked comes down). Not yet played with a
+  real camera.
+- **Guided tour follows the setting.** Breath mode: `src/breath-tour.js`, a made-up player whose
+  signals are made live (so they can answer the adaptive course) and go through the real
+  processor, course and storm. Check-in at 15/min, the two ring breaths 0.7 s late; in the
+  voyage it reaches each gap, breathes too fast for one breath after ~30 s (a scripted miss with
+  its note), looks left / right to blow wreckage away, pulse 74 -> 62. Captions are queued by
+  what happens (start, gaps, slower and deeper, wreckage, the miss, pulse, light, calm, ending).
+  `test/breath-tour.test.js` runs it without the page: sign +1, delay 700 ms, depth 1, rate 15;
+  calm in ~3 min, 42/44 gaps (the 2 misses are the scripted breath). Eye mode still plays
+  `samples/tour.json`; the recorded sample stays eye mode.
+
 ## Signals
 
 | Signal (SmartSpectra) | Game use | Time scale |
@@ -149,6 +203,13 @@ an "in step" bar.
   dotSpread 0.4 / zone 0.25), a calibration with noise > 0.35 is retried with "turn your head a
   little", and after 3 tries the best one under 0.6 is used with a warning.
 
+### End banner (2026-12-11, user request)
+
+When the storm ends, a banner shows over the calm sea for the 10 s ending. Calm reached (breath
+mode: the path's calm; eye mode: the storm ended clearly sooner than by itself):
+"Congratulations! You are calm and focused now." A storm that only ran out its time: "The storm
+has passed. Well done for staying with it." (No health claim: it speaks about the game.)
+
 ### Ending view (playtest 4)
 
 - The ship used to dip by a fake earth curve while the camera looked down at it: on a flat sea
@@ -273,7 +334,7 @@ All sound is made live with Web Audio (`src/audio.js`): no sound files, so no li
 | rogue-wave roar, panned to its side, louder as it nears | a warning before the wave |
 | bow wash: water rushing past the bow, louder and darker while the bow is down in a wave | ship speed, waves; fades as the ship sails off in the ending |
 | bow splash: thud + spray + falling drops each time the bow slams into a wave (at most every 2.2 s) | the 3D ship's real bow motion (drop speed over 2.2 m/s); ~14-16/min in rough seas, none in calm |
-| quiet major chord + gull chirps | the last calm part and the ending |
+| gull chirps (the quiet chord was removed 2026-12-11: a steady tone, "monotonous") | the last calm part and the ending |
 | thunder (crack + rolling rumble), electric crackle before a strike | lightning |
 | hull thump / wood crack / splash | hits |
 | two-note chime | cargo picked up |

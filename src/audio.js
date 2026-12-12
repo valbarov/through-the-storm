@@ -6,11 +6,12 @@
 //   sea       surf that washes in and out     ~ waves (pulse)
 //   bow wash  water rushing past the bow: louder with speed and when the bow is down in a wave
 //   roar      a rogue wave coming, panned to its side, louder as it nears (a warning)
-//   calm pad  a quiet chord as the storm ends, with birds in the calm sea
+//   birds     gull chirps in the calm sea
 // One-shots: bow splash (each time the bow slams down into a wave, from the 3D ship's motion),
 // thunder, hits (rock / debris / wave), cargo chime, gust whoosh, lightning crackle.
 // No steady low rumble or steady tone: in testing they sounded like a ship engine ("monotonous,
-// annoying"), so the sea has no deep floor and the lighthouse guide has no sound.
+// annoying"), so the sea has no deep floor and the lighthouse guide has no sound. The calm-sea
+// chord at the end was removed for the same reason (user, 2026-12-11).
 //
 // mixLevels() is pure (tested in node); SoundEngine needs an AudioContext (or OfflineAudioContext
 // for the smoke check).
@@ -37,7 +38,7 @@ const BOW_COOL_S = 2.2;
  *          bow: { vy m/s, sub 0..1 (how deep the bow is in the water), near 0..1 } | null }
  */
 function mixLevels(st) {
-    const out = { rain: 0, wind: 0, windFreq: 400, howl: 0, sea: 0, roar: 0, roarPan: 0, bow: 0, bowSub: 0.5, bowVy: 0, pad: 0, birds: 0, duck: 1, windPan: 0 };
+    const out = { rain: 0, wind: 0, windFreq: 400, howl: 0, sea: 0, roar: 0, roarPan: 0, bow: 0, bowSub: 0.5, bowVy: 0, birds: 0, duck: 1, windPan: 0 };
     if (st.screen !== 'voyage') {
         // Menus: a distant storm, quiet.
         out.rain = 0.1;
@@ -69,7 +70,6 @@ function mixLevels(st) {
     out.bow = (0.05 + 0.16 * waves) * Math.pow(speed, 0.5) * clamp(bow.near ?? 1, 0, 1);
     out.bowSub = clamp(bow.sub ?? 0.5, 0, 1);
     out.bowVy = st.paused || st.phase !== 'storm' ? 0 : bow.vy || 0;
-    out.pad = 0.045 * Math.max(calm, end);
     out.birds = Math.max(calm, end);
     out.duck = st.paused ? 0.3 : 1;
     return out;
@@ -224,18 +224,6 @@ class SoundEngine {
         this.roarG = c.gain();
         this.roarPan = c.panner();
         c.chain(c.loop(this.brown, 0.6), c.filter('lowpass', 380), this.roarG, this.roarPan, this.mix);
-        // Calm pad: a quiet major chord, slowly breathing.
-        this.padG = c.gain();
-        const padF = c.filter('lowpass', 1400);
-        for (const [f, type] of [[130.81, 'triangle'], [196, 'sine'], [261.63, 'sine'], [329.63, 'sine']]) {
-            const o = this.ctx.createOscillator();
-            o.type = type;
-            o.frequency.value = f;
-            o.detune.value = (Math.random() - 0.5) * 8;
-            o.connect(padF);
-            o.start();
-        }
-        padF.connect(this.padG).connect(this.mix);
     }
 
     setVolume(v) {
@@ -273,7 +261,6 @@ class SoundEngine {
         set(this.churnG.gain, levels.bow * 1.2 * sub * sub * (0.7 + 0.6 * Math.random()), 0.06);
         const hit = this.splash.feed(levels.bowVy, now);
         if (hit > 0 && levels.bow > 0) this.bowSplash(hit, Math.min(1.5, levels.bow / 0.15));
-        set(this.padG.gain, levels.pad * (0.8 + 0.2 * Math.sin(t * 0.4)), 1.2);
         if (levels.birds > 0.5 && now >= this.nextBird) {
             this.bird();
             this.nextBird = now + 0.8 + Math.random() * 2.2;

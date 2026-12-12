@@ -1,6 +1,10 @@
 // src/game.js — the page: screens, the run flow and the frame loop (docs/DESIGN.md "Run flow").
 //
 // Modes: 'camera' (live SDK), 'sample' (replay file, labelled SAMPLE RECORDING), 'keyboard'.
+// Control (setting): 'breath' (default: breathing in sails right, out sails left, along a
+// breathing path; the eyes turn the wind) or 'eyes' (the eyes steer). The guided tour follows
+// the setting: breath mode runs src/breath-tour.js (a made-up player made live), eye mode plays
+// samples/tour.json. The recorded sample uses 'eyes'.
 // Flow (camera): consent -> framing check -> gaze calibration -> calm check-in -> voyage ->
 // ending -> logbook. Sample: consent -> check-in (from the file) -> voyage. Keyboard: straight
 // to the voyage (arrows steer, [ and ] set the simulated tension, G = gust).
@@ -11,9 +15,11 @@
 const { SignalProcessor } = require('./processor');
 const { SdkSource } = require('./sdk-source');
 const { ReplaySource, Recorder } = require('./replay');
+const { BreathTourSource } = require('./breath-tour');
 const { createVoyage, step, result, etaSeconds, autopilot, SETTINGS } = require('./storm');
 const { SoundEngine, BowSplash, mixLevels, rogueNear, VOLUMES } = require('./audio');
 const { guideValue } = require('./calm');
+const { AMP_M } = require('./course');
 const { Renderer } = require('./render3d');
 const { makeFusedCalibration } = require('./gaze');
 
@@ -31,6 +37,11 @@ const CALIB_X = { L: '10%', C: '50%', R: '90%' };
 const CALIB_SPREAD = 0.4;
 const CALIB_MAX_NOISE = 0.35;   // mixed noise (calibration units) above this: try again
 const CHECKIN_MS = 10000; // 30 s, then 15 s felt too long; missing values are learned in the voyage
+// Breath mode check-in: after the 10 s of normal breathing, two cued breaths (2.5 s in, 2.5 s
+// out) show which way the chest trace goes on this camera and how late it comes.
+const CUE_PERIOD_MS = 5000;
+const CUE_COUNT = 2;
+const KB_BREATH_TAU_S = 1.1;      // keyboard breath: hold = breathe in, the level eases to +/-1.8
 const INVALID_PAUSE_MS = 1000;
 const RESUME_VALID_MS = 1000;
 const LOOK_CENTRE_MS = 1500;
@@ -70,7 +81,7 @@ const G = {
 // ---- settings ------------------------------------------------------------------------------
 
 function loadSettings() {
-    const base = { stormLength: 'normal', calmHelp: 'normal', sensitivity: 'medium', reducedMotion: false, showSignals: true, guide: true, steerHead: true, usePulse: false, sound: 'normal' };
+    const base = { control: 'breath', showPath: false, stormLength: 'normal', calmHelp: 'normal', sensitivity: 'medium', reducedMotion: false, showSignals: true, guide: true, steerHead: true, usePulse: false, sound: 'normal' };
     try {
         return { ...base, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') };
     } catch {
@@ -83,7 +94,7 @@ function saveSettings() {
 }
 
 function bindSettings() {
-    const map = [['setLength', 'stormLength'], ['setHelp', 'calmHelp'], ['setSens', 'sensitivity'], ['setSound', 'sound']];
+    const map = [['setControl', 'control'], ['setLength', 'stormLength'], ['setHelp', 'calmHelp'], ['setSens', 'sensitivity'], ['setSound', 'sound']];
     for (const [id, key] of map) {
         $(id).value = G.settings[key];
         $(id).addEventListener('change', () => {
@@ -107,6 +118,11 @@ function bindSettings() {
         G.settings.steerHead = $('setHead').checked;
         saveSettings();
         sessionStorage.removeItem(CALIB_KEY); // calibrate again with the new choice
+    };
+    $('setPath').checked = G.settings.showPath;
+    $('setPath').onchange = () => {
+        G.settings.showPath = $('setPath').checked;
+        saveSettings();
     };
     $('setGuide').checked = G.settings.guide;
     $('setGuide').onchange = () => {
@@ -178,6 +194,7 @@ function soundEvent(e, v) {
 
 function show(name) {
     G.screen = name;
+    if (name !== 'voyage' && name !== 'pause') hideCalmBanner();
     for (const el of document.querySelectorAll('.screen')) el.classList.toggle('on', el.id === name);
     $('hud').classList.toggle('on', name === 'voyage' || name === 'pause');
     const signals = G.settings.showSignals && G.mode && G.mode !== 'keyboard' && (name === 'voyage' || name === 'pause' || name === 'checkin');
@@ -204,8 +221,12 @@ function toast(text, ms = 2500) {
 
 // ---- starting a mode -----------------------------------------------------------------------
 
+function breathMode() {
+    return G.settings.control !== 'eyes';
+}
+
 function newProcessor(usePulse) {
-    const proc = new SignalProcessor({ usePulse, sensitivity: SENSITIVITY[G.settings.sensitivity] || 1 });
+    const proc = new SignalProcessor({ usePulse, sensitivity: SENSITIVITY[G.settings.sensitivity] || 1, control: breathMode() ? 'breath' : 'eyes' });
     return proc;
 }
 
@@ -252,7 +273,26 @@ async function startCamera() {
     }
 }
 
+/** Guided tour in breath mode: a made-up player whose signals are made live (no file). */
+function startBreathTour() {
+    const source = new BreathTourSource(() => ({ proc: G.proc, voyage: G.voyage, screen: G.screen }));
+    G.mode = 'sample';
+    G.sampleLabel = 'Guided tour';
+    G.tour = { breath: true, settings: { stormLength: 'normal', calmHelp: 'normal', showSignals: true } };
+    G.tourCaption = null;
+    G.savedSettings = G.settings;
+    G.settings = { ...G.settings, ...G.tour.settings, control: 'breath' };
+    $('sampleTag').textContent = 'GUIDED TOUR';
+    $('camNote').innerHTML = 'Guided tour<br>(made-up signals, no camera)';
+    G.proc = newProcessor(true);
+    G.proc.setCalibration(source.calibration);
+    G.source = source;
+    source.begin(performance.now());
+    startCheckIn();
+}
+
 async function startSample() {
+    if (breathMode()) return startBreathTour();
     let loaded = null;
     try {
         loaded = await window.host.loadSample();
@@ -274,12 +314,11 @@ async function startSample() {
     G.mode = 'sample';
     G.sampleLabel = loaded.json.label || loaded.name;
     // Guided tour: its own settings for this run only (the player's settings come back after).
+    // The tour and the recorded sample were made for eye steering.
     G.tour = tour;
     G.tourCaption = null;
-    if (tour) {
-        G.savedSettings = G.settings;
-        G.settings = { ...G.settings, ...(tour.settings || {}) };
-    }
+    G.savedSettings = G.settings;
+    G.settings = { ...G.settings, control: 'eyes', ...(tour ? tour.settings || {} : {}) };
     $('sampleTag').textContent = tour ? 'GUIDED TOUR' : 'SAMPLE RECORDING';
     $('camNote').innerHTML = tour ? 'Guided tour<br>(made-up signals, no camera)' : 'Sample recording<br>(no video is stored)';
     G.proc = newProcessor(loaded.json.samples.some((a) => a[0] === 'p'));
@@ -348,9 +387,11 @@ function updateFraming(c, now) {
 
 function startCalibration() {
     G.calib = { index: 0, stepStart: performance.now(), raws: { L: [], C: [], R: [] }, tries: 1 };
-    $('calibText').textContent = G.settings.steerHead
-        ? 'Look at the yellow dot and turn your head a little toward it, the way you naturally would. In the game, the ship turns fully a bit before the dots.'
-        : 'Keep your head still. Look at the yellow dot with your eyes only. In the game, the ship turns fully a bit before the dots.';
+    const goal = breathMode() ? 'Your eyes will turn the wind. ' : '';
+    const after = breathMode() ? 'In the game, the wind turns fully a bit before the dots.' : 'In the game, the ship turns fully a bit before the dots.';
+    $('calibText').textContent = goal + (G.settings.steerHead
+        ? `Look at the yellow dot and turn your head a little toward it, the way you naturally would. ${after}`
+        : `Keep your head still. Look at the yellow dot with your eyes only. ${after}`);
     show('calibrate');
     setCalibDot('C');
 }
@@ -438,23 +479,49 @@ function fmt(x) {
     return Number.isFinite(x) ? x.toFixed(3) : '-';
 }
 
+/** Check-in length: breath mode (camera) adds the cued breaths. */
+function checkInMs() {
+    return G.checkin && G.checkin.cues ? CHECKIN_MS + CUE_PERIOD_MS * CUE_COUNT : CHECKIN_MS;
+}
+
 function startCheckIn() {
-    G.checkin = { start: performance.now() };
+    G.checkin = { start: performance.now(), cues: breathMode() && (G.mode === 'camera' || Boolean(G.tour && G.tour.breath)), cueStart: null };
     G.proc.beginCheckIn();
+    $('checkinText').innerHTML = G.checkin.cues
+        ? 'Breathe normally for 10 seconds. Then breathe with the ring twice: <b>in</b> as it fills, <b>out</b> as it empties.'
+        : 'Breathe normally for 10 seconds. The ship learns what <i>calm</i> is for you.';
     $('checkinNote').textContent = G.mode !== 'sample' ? '' : G.tour ? 'Guided tour: made-up breathing and pulse.' : 'Sample recording: the breathing comes from the file.';
     show('checkin');
 }
 
 function updateCheckIn(c, now) {
-    const elapsed = now - G.checkin.start;
-    const left = Math.max(0, Math.ceil((CHECKIN_MS - elapsed) / 1000));
-    $('ring').style.setProperty('--p', String(Math.min(100, (elapsed / CHECKIN_MS) * 100)));
-    $('ringText').textContent = String(left);
+    const ck = G.checkin;
+    const elapsed = now - ck.start;
+    const total = checkInMs();
+    if (ck.cues && elapsed >= CHECKIN_MS) {
+        // Cued breaths: the ring fills on "in" and empties on "out".
+        if (ck.cueStart == null) {
+            ck.cueStart = now;
+            G.proc.startCues(now, CUE_PERIOD_MS, CUE_COUNT);
+        }
+        const lungs = guideValue(now, ck.cueStart, CUE_PERIOD_MS, 0.5);
+        const inhale = guideValue(now + 50, ck.cueStart, CUE_PERIOD_MS, 0.5) > lungs;
+        $('ring').style.setProperty('--p', String(lungs * 100));
+        $('ringText').textContent = elapsed >= total ? '' : inhale ? 'in' : 'out';
+    } else {
+        const left = Math.max(0, Math.ceil((CHECKIN_MS - elapsed) / 1000));
+        $('ring').style.setProperty('--p', String(Math.min(100, (elapsed / CHECKIN_MS) * 100)));
+        $('ringText').textContent = String(left);
+    }
     if (G.mode === 'camera' && !c.valid) $('checkinNote').textContent = c.hint || '';
-    if (elapsed < CHECKIN_MS) return;
+    if (elapsed < total) return;
     const base = G.proc.endCheckIn();
+    G.baseline = base;
+    const sc = G.proc.signCheck;
+    if (sc) console.info(`[breath] cues: r ${sc.r.toFixed(2)}, delay ${sc.lagMs} ms, ${sc.sign < 0 ? 'trace flipped' : sc.sign > 0 ? 'trace as is' : 'unclear, kept as is'}; depth ${base.depth != null ? base.depth.toPrecision(3) : 'unknown'}`);
     const notes = [];
     if (base.breathRate == null) notes.push('Still learning your calm breathing: the first moments of the voyage finish it.');
+    if (breathMode() && G.mode === 'camera' && base.depth == null) notes.push('Still learning how deep you breathe: the ship starts to follow your breath in a few seconds.');
     if (G.proc.usePulse && base.pulse == null) notes.push('Your pulse is not steady yet: the waves join in when it is.');
     G.baselineNote = notes.join(' ');
     startVoyage();
@@ -464,12 +531,19 @@ function updateCheckIn(c, now) {
 
 function startVoyage() {
     const st = G.settings;
+    const breath = breathMode();
+    const sc = G.proc && G.proc.signCheck;
     G.voyage = createVoyage({
         seed: Math.floor(Math.random() * 1e9),
         stormLengthS: SETTINGS.stormLengthS[st.stormLength] || 240,
         calmHelp: SETTINGS.calmHelp[st.calmHelp] ?? 1,
         quietS: G.tour ? G.tour.quietS || 0 : 0,
+        control: breath ? 'breath' : 'eyes',
+        startRate: G.mode === 'keyboard' ? 12 : (G.baseline && G.baseline.breathRate) || null,
+        leadS: sc && sc.sign !== 0 ? sc.lagMs / 1000 : undefined,
     });
+    G.kb.lungs = -1;
+    G.guideTrail = [];
     if (G.proc) G.proc.setVoyage(true);
     G.causes = {};
     G.gusts = 0;
@@ -479,15 +553,48 @@ function startVoyage() {
     // Guided tour: the voyage part of the file starts now (also when the check-in was skipped),
     // so the made-up breathing stays in step with the guide and the captions.
     if (G.tour && G.source) G.source.seek(now, G.tour.voyageStartMs);
-    G.guideStart = st.guide ? now : null;
-    if (G.proc) G.proc.startGuide(st.guide ? now : null);
+    // Breath tour: the made-up breath depth is known (also when Enter skipped the check-in).
+    if (G.tour && G.tour.breath && !(G.proc.chestPos.depth > 0)) G.proc.chestPos.setDepth(G.source.depth);
+    // Breath mode: the path is the guide (the lighthouse follows it); no fixed-pace guide.
+    G.guideStart = st.guide && !breath ? now : null;
+    if (G.proc) G.proc.startGuide(G.guideStart);
     G.paused = null;
     G.lastFrame = performance.now();
-    $('steerLabel').textContent = G.mode === 'keyboard' ? 'Keys' : 'Eyes';
+    $('steerLabel').textContent = breath ? 'Breath' : G.mode === 'keyboard' ? 'Keys' : 'Eyes';
     show('voyage');
-    if (G.baselineNote) toast(G.baselineNote, 6000);
-    else toast(G.mode === 'keyboard' ? `Arrows steer · [ ] calmer / tenser · G gust${st.guide ? ' · hold B = in step' : ''}` : 'Look where you want to go', 3500);
-    if (st.guide) setTimeout(() => { if (G.screen === 'voyage') toast('Breathe with the lighthouse: in as its light grows, out as it fades. The dashed line on your breathing chart is the same guide.', 6000); }, 4000);
+    if (breath) {
+        const how = G.mode === 'keyboard'
+            ? 'Hold Space to breathe in (the ship sails right), let go to breathe out (left) · ← → turn the wind'
+            : 'Breathe in: the ship sails right. Breathe out: it sails left.';
+        toast(G.baselineNote || how, 6000);
+        setTimeout(() => { if (G.screen === 'voyage') toast('Sail through the gaps in the rocks (between the red and green lights). When the gaps come further apart, breathe slower.', 7000); }, 6500);
+        setTimeout(() => { if (G.screen === 'voyage') toast(G.mode === 'keyboard' ? 'Arrows turn the wind: it blows floating wreckage away.' : 'Look left or right to turn the wind: it blows floating wreckage away.', 5000); }, 14500);
+    } else {
+        if (G.baselineNote) toast(G.baselineNote, 6000);
+        else toast(G.mode === 'keyboard' ? `Arrows steer · [ ] calmer / tenser · G gust${st.guide ? ' · hold B = in step' : ''}` : 'Look where you want to go', 3500);
+        if (st.guide) setTimeout(() => { if (G.screen === 'voyage') toast('Breathe with the lighthouse: in as its light grows, out as it fades. The dashed line on your breathing chart is the same guide.', 6000); }, 4000);
+    }
+}
+
+/**
+ * End of the storm: a banner over the calm sea for the 10 s ending. Calm reached (breath mode:
+ * the path's calm; eye mode: the storm ended clearly sooner than by itself) gets the
+ * congratulations; a storm that simply ran out its time gets a kind word.
+ */
+function showCalmBanner(v) {
+    const calm = v.course ? v.course.calm : v.time < v.stormLengthS * 0.95;
+    $('bannerTitle').textContent = calm ? 'Congratulations!' : 'The storm has passed';
+    $('bannerText').textContent = calm
+        ? 'You are calm and focused now. Sailing home…'
+        : 'Well done for staying with it. Sailing home…';
+    const el = $('calmBanner');
+    el.classList.remove('on');
+    void el.offsetWidth; // replay the fade-in
+    el.classList.add('on');
+}
+
+function hideCalmBanner() {
+    $('calmBanner').classList.remove('on');
 }
 
 function pause(kind, now) {
@@ -529,6 +636,16 @@ function updatePause(c, now) {
 
 function keyboardControls(dt) {
     const k = G.keys;
+    if (G.voyage && G.voyage.course) {
+        // Breath mode: hold Space (or Up) = breathe in; the "chest" eases towards full / empty.
+        const inhale = k.has(' ') || k.has('ArrowUp');
+        G.kb.lungs += ((inhale ? 1.8 : -1.8) - G.kb.lungs) * (1 - Math.exp(-dt / KB_BREATH_TAU_S));
+        if (G.kb.autoBreath) G.kb.lungs = G.voyage.course.xAt(G.voyage.ship.z) / AMP_M; // smoke pictures
+        const windDir = (k.has('ArrowRight') ? 1 : 0) - (k.has('ArrowLeft') ? 1 : 0);
+        if (k.has(']')) G.kb.tension = Math.min(1, G.kb.tension + dt * 0.4);
+        if (k.has('[')) G.kb.tension = Math.max(0, G.kb.tension - dt * 0.4);
+        return { shipX: G.kb.lungs, windDir, breathTension: G.kb.tension, pulseTension: null, tension: G.kb.tension, gust: null, sync: 0 };
+    }
     const target = (k.has('ArrowRight') ? 1 : 0) - (k.has('ArrowLeft') ? 1 : 0);
     G.kb.steer += (target - G.kb.steer) * Math.min(1, dt * 8);
     if (k.has(']')) G.kb.tension = Math.min(1, G.kb.tension + dt * 0.4);
@@ -552,11 +669,17 @@ function updateVoyage(c, events, now, dt) {
     if (G.mode === 'keyboard') input = keyboardControls(dt);
     else {
         const gust = events.find((e) => e.type === 'gust');
-        const auto = G.tour && G.source && (G.source.position(now) - G.tour.voyageStartMs) / 1000 >= G.tour.autopilotFromS;
-        input = { steer: auto ? autopilot(v) : c.steer, breathTension: c.breathTension, pulseTension: c.pulseTension, tension: c.tension, sync: c.sync, gust: gust ? { strength: gust.strength } : null };
+        const auto = G.tour && !G.tour.breath && G.source && (G.source.position(now) - G.tour.voyageStartMs) / 1000 >= G.tour.autopilotFromS;
+        if (v.course) {
+            // Breath mode: the chest steers, the eyes turn the wind.
+            input = { shipX: c.breathPos, windDir: c.gazeOk ? c.steer : null, breathTension: c.breathTension, pulseTension: c.pulseTension, tension: c.tension, sync: 0, gust: null };
+            if (v.course.phase === 'warmup' && Number.isFinite(c.rate)) v.course.setStartRate(c.rate);
+        } else {
+            input = { steer: auto ? autopilot(v) : c.steer, breathTension: c.breathTension, pulseTension: c.pulseTension, tension: c.tension, sync: c.sync, gust: gust ? { strength: gust.strength } : null };
+        }
         if (c.breathHold && v.phase === 'storm') toast('Breathe normally — holding your breath does not help.', 2500);
     }
-    G.lastSteer = input.steer;
+    G.lastSteer = v.course ? (Number.isFinite(input.shipX) ? Math.max(-1, Math.min(1, input.shipX / 1.5)) : G.lastSteer) : input.steer;
     if (v.phase === 'storm') causeFeedback(input, now);
     const procGust = events.find((e) => e.type === 'gust');
     for (const e of step(v, dt, input)) {
@@ -566,7 +689,8 @@ function updateVoyage(c, events, now, dt) {
         if (e.type === 'strike') G.renderer.flash();
         if (e.type === 'hit') (G.hitList = G.hitList || []).push(`${e.hazard}@${Math.round(v.time)}`);
         if (e.type === 'hit') toast(e.hazard === 'wave' ? 'A wave hit the ship!' : e.hazard === 'lightning' ? 'Lightning!' : 'Crash!', 1200);
-        if (e.type === 'stormEnd') toast('The storm is over. Sailing home…', 4000);
+        if (e.type === 'stormEnd') showCalmBanner(v);
+        if (e.type === 'gate' || e.type === 'pace' || e.type === 'calm') courseNote(e, now);
         if (e.type === 'done') finishVoyage();
     }
 }
@@ -589,6 +713,7 @@ function showCaption(text) {
 /** The caption for the tour's position now; the 'ending' caption once the calm sea comes. */
 function updateCaption(now) {
     if (!G.source || !(G.screen === 'checkin' || G.screen === 'voyage')) return showCaption(null);
+    if (G.tour.breath) return showCaption(G.source.captionAt(now));
     const pos = G.source.position(now);
     let text = null;
     for (const cap of G.tour.captions || []) {
@@ -657,9 +782,47 @@ function crossing(key, value, hi, lo, upText, downText, now) {
 function causeFeedback(input, now) {
     crossing('wind', input.breathTension, 0.55, 0.25, 'Faster breathing → the wind rises', 'Slower breathing → the wind drops', now);
     if (Number.isFinite(input.pulseTension)) {
-        crossing('waves', input.pulseTension, 0.55, 0.25, 'Pulse up → bigger, more rogue waves', 'Pulse calmer → the sea settles', now);
+        crossing('waves', input.pulseTension, 0.55, 0.25, 'Pulse up → bigger waves', 'Pulse calmer → the sea settles', now);
     }
-    if (G.settings.guide) crossing('sync', input.sync, 0.5, 0.15, 'In step with the lighthouse → a calm lane opens', 'Out of step with the lighthouse', now);
+    if (G.settings.guide && !(G.voyage && G.voyage.course)) crossing('sync', input.sync, 0.5, 0.15, 'In step with the lighthouse → a calm lane opens', 'Out of step with the lighthouse', now);
+}
+
+/** A note at most every NOTE_COOLDOWN_MS per key. */
+function noteOnce(key, text, kind, now, ms = 2600) {
+    const st = (G.causes = G.causes || {});
+    if (st[key] && now - st[key] < NOTE_COOLDOWN_MS) return;
+    st[key] = now;
+    note(text, kind, ms);
+}
+
+/** Breath mode: what the path asks for, and what a missed gate needs. */
+function courseNote(e, now) {
+    if (e.type === 'calm') return note('Calm breathing → the storm breaks up', 'down', 4000);
+    if (e.type === 'pace') {
+        const text = {
+            deeper: 'Good. The gaps move further apart and wider: slower, deeper breaths',
+            slower: 'Good. The gaps move further apart: breathe slower',
+            light: 'Slow and steady. Now the gaps come closer to the middle: lighter breaths',
+            lighter: 'Good. A little lighter',
+            easier: 'The gaps wait for you: a little easier',
+        }[e.change];
+        if (text) noteOnce(`pace-${e.change}`, text, e.change === 'easier' ? 'up' : 'down', now);
+        return;
+    }
+    if (e.ok) return;
+    let late = 'Out of step: be at each gap as you pass it (in for the right, out for the left)';
+    const rate = G.proc && G.proc.out ? G.proc.out.rate : null;
+    const want = G.voyage && G.voyage.course ? G.voyage.course.pace().rate : null;
+    if (Number.isFinite(rate) && want) {
+        if (rate > want * 1.15) late = 'Breathe slower: the gaps are further apart';
+        else if (rate < want * 0.85) late = 'A little faster: the gaps are closer together';
+    }
+    const text = {
+        shallow: 'Breathe a little deeper to reach the gap',
+        deep: 'Too deep: breathe a little lighter',
+        late,
+    }[e.why];
+    if (text) noteOnce(`miss-${e.why}`, text, 'up', now, 3200);
 }
 
 function effectText(t) {
@@ -701,6 +864,7 @@ function updateHud() {
  * pulse of 60..100 from the simulated tension.
  */
 function bodyForScene(now, g) {
+    if (G.mode === 'keyboard' && G.voyage && G.voyage.course) return { chest: (G.kb.lungs + 1.8) / 3.6, pulse: 60 + 40 * G.kb.tension };
     if (G.mode === 'keyboard') {
         const held = G.keys.has('b') || G.keys.has('B') || G.kb.syncHold;
         const chest = held && g ? g.value : 0.5 - 0.5 * Math.cos((2 * Math.PI * now) / 5000);
@@ -714,6 +878,14 @@ function bodyForScene(now, g) {
 
 /** Guide now: { value 0..1, inhale } or null when off. Same clock as the processor's guide. */
 function currentGuide(now) {
+    const v = G.voyage;
+    if (v && v.course) {
+        // Breath mode: the lighthouse is the path's rhythm, a little ahead (the chest delay).
+        if (v.phase !== 'storm') return null;
+        if (!G.settings.showPath) return null; // the rocks are the guide; the lamp shows your breath
+        const value = v.course.guideAt(v.ship.z);
+        return { value, inhale: v.course.guideAt(v.ship.z + 0.5) > value };
+    }
     if (!G.settings.guide || G.guideStart == null) return null;
     const value = guideValue(now, G.guideStart);
     return { value, inhale: guideValue(now + 50, G.guideStart) > value };
@@ -748,7 +920,24 @@ function drawSignals(c) {
     }
     const span = hi - lo || 1;
     // The lighthouse guide behind the trace (dashed, same time axis): match its rise and fall.
-    if (G.settings.guide && G.guideStart != null) {
+    // Breath mode: the path's rhythm as it was shown (kept per frame).
+    const trailG = G.voyage && G.voyage.course ? G.guideTrail : null;
+    if (trailG && trailG.length > 1) {
+        const now = performance.now();
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 220, 130, 0.55)';
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        trailG.forEach((p, i) => {
+            const x = cv.width - ((now - p.t) / 15000) * cv.width;
+            const y = cv.height - 6 - p.g * (cv.height - 12);
+            if (i) ctx.lineTo(x, y);
+            else ctx.moveTo(x, y);
+        });
+        ctx.stroke();
+        ctx.restore();
+    } else if (G.settings.guide && G.guideStart != null && !trailG) {
         const now = performance.now();
         ctx.save();
         ctx.strokeStyle = 'rgba(255, 220, 130, 0.55)';
@@ -795,6 +984,7 @@ async function finishVoyage() {
     const entry = {
         date: new Date().toISOString(),
         mode: G.mode,
+        control: v.control,
         settings: { stormLength: G.settings.stormLength, calmHelp: G.settings.calmHelp },
         ...r,
     };
@@ -824,9 +1014,9 @@ async function showLogbook(r, book) {
     $('logTitle').textContent = r ? 'Calm sea' : 'Logbook';
     $('logResult').innerHTML = r
         ? `<p class="big">You calmed the storm in <b>${fmtTime(r.timeToCalmS)}</b>${r.timeToCalmS < r.stormLengthS ? ` — ${fmtTime(r.stormLengthS - r.timeToCalmS)} sooner than it would end by itself` : ''}.</p>` +
-          `<p>${r.inStepS ? `In step with the lighthouse: ${fmtTime(r.inStepS)}. ` : ''}Lost cargo picked up: ${r.cargo || 0}. Hits: ${r.hits}. Hull: ${r.hull}%.</p><p>Score <b>${r.score}</b> (most of it is for the calm).</p>`
+          `<p>${r.gatesTotal ? `Breaths through the gaps: ${r.gatesOk} of ${r.gatesTotal}. ` : r.inStepS ? `In step with the lighthouse: ${fmtTime(r.inStepS)}. ` : ''}Lost cargo picked up: ${r.cargo || 0}. Hits: ${r.hits}. Hull: ${r.hull}%.</p><p>Score <b>${r.score}</b> (most of it is for the calm).</p>`
         : '';
-    const rows = book.entries.slice(-10).reverse().map((e) => `<tr><td>${new Date(e.date).toLocaleString()}</td><td>${e.mode}</td><td>${fmtTime(e.timeToCalmS)}</td><td>${e.cargo ?? '–'}</td><td>${e.hits}</td><td>${e.score}</td></tr>`);
+    const rows = book.entries.slice(-10).reverse().map((e) => `<tr><td>${new Date(e.date).toLocaleString()}</td><td>${e.mode}${e.control === 'breath' ? ' · breath' : ''}</td><td>${fmtTime(e.timeToCalmS)}</td><td>${e.cargo ?? '–'}</td><td>${e.hits}</td><td>${e.score}</td></tr>`);
     $('logTable').innerHTML = rows.length
         ? `<table><tr><th>Date</th><th>Mode</th><th>Time to calm</th><th>Cargo</th><th>Hits</th><th>Score</th></tr>${rows.join('')}</table>`
         : '<p class="note">No voyages yet.</p>';
@@ -896,8 +1086,12 @@ function frame(now) {
         if (G.audio) G.audio.update(mixLevels(soundState(now)));
         if (G.voyage) {
             const g = currentGuide(now);
+            if (G.voyage.course && g && !G.paused) {
+                G.guideTrail.push({ t: now, g: g.value });
+                while (G.guideTrail.length && G.guideTrail[0].t < now - 15500) G.guideTrail.shift();
+            }
             const body = bodyForScene(now, g);
-            G.renderer.draw(G.voyage, { steer: G.lastSteer, paused: Boolean(G.paused), guide: g ? g.value : null, chest: body.chest, pulse: body.pulse }, now);
+            G.renderer.draw(G.voyage, { steer: G.lastSteer, paused: Boolean(G.paused), guide: g ? g.value : null, chest: body.chest, pulse: body.pulse, showPath: G.settings.showPath }, now);
             updateHud();
         } else {
             drawIdle(now);
@@ -979,7 +1173,7 @@ function onKeyDown(e) {
     }
     if (G.screen === 'pause' && (e.key === ' ' || e.key === 'Enter')) return resume();
     if (G.screen === 'voyage' && G.mode === 'keyboard' && (e.key === 'g' || e.key === 'G')) G.kb.gust = true;
-    if (G.screen === 'checkin' && G.mode === 'sample' && e.key === 'Enter') G.checkin.start -= CHECKIN_MS; // skip for judges
+    if (G.screen === 'checkin' && G.mode === 'sample' && e.key === 'Enter') G.checkin.start -= checkInMs(); // skip for judges
     if (G.screen === 'voyage' && G.voyage && G.voyage.phase === 'ending' && e.key === 'Enter') G.voyage.endingTime = 1e9; // skip the ending
 }
 
@@ -1110,6 +1304,8 @@ window.__game = {
             time: Math.round(v.time), phase: v.phase, hits: v.hits, hull: Math.round(v.ship.hull), S: +v.S.toFixed(2),
             tourPos: G.tour && G.source ? Math.round(G.source.position(now)) : null, tour: Boolean(G.tour), quietS: v.quietS,
             hitList: G.hitList || [],
+            course: v.course ? { phase: v.course.phase, P: +v.course.P.toFixed(2), A: +v.course.A.toFixed(2), gates: `${v.course.gatesOk}/${v.course.gatesTotal}`, leadS: +v.course.leadS.toFixed(2) } : null,
+            caption: G.tourCaption,
         };
     },
     /** Smoke test: the bow motion the sound sees, over `secs` of drawn frames at sea state `waves`. */
@@ -1158,7 +1354,7 @@ window.__game = {
     /** Smoke test: the sample voyage, check-in skipped after 4 s. */
     async smokeSample() {
         await startSample();
-        setTimeout(() => { if (G.checkin && G.screen === 'checkin') G.checkin.start -= CHECKIN_MS; }, 4000);
+        setTimeout(() => { if (G.checkin && G.screen === 'checkin') G.checkin.start -= checkInMs(); }, 4000);
         return true;
     },
     /**
@@ -1212,7 +1408,13 @@ window.__game = {
         G.kb.tension = tension;
         G.kb.sync = sync;
         G.kb.syncHold = sync || null;
-        for (let i = 0; i < seconds * 30 && G.voyage.phase !== 'done'; i++) step(G.voyage, 1 / 30, { steer: Math.sin(i / 40), breathTension: tension, tension, sync });
+        const v = G.voyage;
+        for (let i = 0; i < seconds * 30 && v.phase !== 'done'; i++) {
+            // Breath mode: a made-up breather who follows the path (as in the lighthouse rhythm).
+            const shipX = v.course ? v.course.xAt(v.ship.z) / AMP_M : null;
+            step(v, 1 / 30, { steer: Math.sin(i / 40), shipX, windDir: Math.sin(i / 90), breathTension: tension, tension, sync });
+        }
+        G.kb.autoBreath = Boolean(v.course);
         G.renderer.draw(G.voyage, { steer: 0 }, performance.now());
         updateHud();
         return true;

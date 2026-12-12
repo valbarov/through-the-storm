@@ -9,11 +9,22 @@
 //   dS/dt = -(1 / stormLengthS) * (1 + calmHelp * (1 - tension) + calmHelp * GUIDE_HELP * sync)
 // Roughness now: wind = S * (0.6 + 0.4 * breathTension) * (1 - LANE_WIND * sync),
 //                waves = S * (0.6 + 0.4 * pulseTension)
-// (pulseTension = breathTension when pulse is off). The same value ("swell") makes rogue waves
-// more common and wider, so a calm pulse also makes the sea safer, not only flatter. `sync` (0..1) is how well the player breathes
+// (pulseTension = breathTension when pulse is off). Rogue waves were removed (user, 2026-12-11:
+// "remove giant waves"); the 'wave' hazard code stays but never spawns (weight 0). `sync` (0..1) is how well the player breathes
 // in step with the lighthouse guide: it also opens a calm lane (fewer new hazards).
 
+//
+// Breath mode (control 'breath', the default): the chest steers. input.shipX (-1.8..1.8, null =
+// hold course) sets where the ship sails; a breathing path with rock gates (src/course.js) sets
+// the pace. The eyes set the wind direction (input.windDir -1..1): the wind does not move the
+// ship, it blows the floating debris off the path. No rogue waves; lightning only far off the
+// path (no damage); hits do not slow the ship (the path is laid in time at a fixed speed).
+// `sync` is how close the ship keeps to the path. Calm breathing at the end of the path (course
+// 'calm') breaks the storm up within about 10 s.
+
 'use strict';
+
+const { BreathCourse, AMP_M } = require('./course');
 
 const HALF_WIDTH = 30;           // m, channel half width
 const SHIP_RADIUS = 2.2;         // m
@@ -51,11 +62,21 @@ const SWELL_TAU_S = 2;        // sync above this counts as "in step" in the logb
 const CARGO = { radius: 1.7, score: 25, ratePerS: 0.13, keepClear: 8 };
 
 const HAZARDS = {
+    reef: { weight: 0, radius: 1.6, damage: 6, score: 15 },   // gate rocks (breath mode), laid by the course
     rock: { weight: 3, radius: 3.5, damage: 20, score: 60 },
     debris: { weight: 3, radius: 1.8, damage: 8, score: 25 },
-    wave: { weight: 2, halfWidth: 9, depth: 3, damage: 15, score: 50, speed: 6, warnS: 3 },
+    wave: { weight: 0, halfWidth: 9, depth: 3, damage: 15, score: 50, speed: 6, warnS: 3 },
     lightning: { weight: 2, radius: 6, damage: 15, score: 50, warnS: 1.5 },
 };
+
+// Breath mode.
+const BREATH_RESPONSE_S = 0.2;   // ship x follows the chest with this time constant
+const DEBRIS_WIND = 5;           // m/s sideways drift of debris at wind 1, wind straight sideways
+const BREATH_SPAWN_RATE = 0.16;  // debris per second at S = 1 (on the path ahead)
+const BREATH_LIGHTNING_RATE = 0.05;
+const FOLLOW_TAU_S = 2;
+const CALM_BREAK_S = 10;
+const COURSE_PULL = 0.85;        // storm left at the end of the path: 1 - this (then calm breaks it in CALM_BREAK_S)
 
 const SETTINGS = {
     stormLengthS: { short: 120, normal: 240, long: 360 },
@@ -79,9 +100,13 @@ const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 /**
  * New voyage. options: { seed, stormLengthS (60..600), calmHelp (0..2) }.
  */
-function createVoyage({ seed = 1, stormLengthS = 240, calmHelp = 1, quietS = 0 } = {}) {
+function createVoyage({ seed = 1, stormLengthS = 240, calmHelp = 1, quietS = 0, control = 'eyes', startRate = null, leadS = undefined } = {}) {
+    const breath = control === 'breath';
     return {
         seed,
+        control: breath ? 'breath' : 'eyes',
+        course: breath ? new BreathCourse({ startRate: startRate ?? 12, speed: BASE_SPEED, halfWidth: HALF_WIDTH, leadS }) : null,
+        lightningDebt: 0,
         quietS,                    // no hazards before this time (guided tour: the steering demo)
         random: rng(seed),
         stormLengthS: clamp(stormLengthS, 60, 600),
@@ -111,10 +136,28 @@ function createVoyage({ seed = 1, stormLengthS = 240, calmHelp = 1, quietS = 0 }
     };
 }
 
+/** Breath mode: debris drifts in on the path ahead; lightning strikes far off the path. */
+function spawnBreath(v, type, events) {
+    const ship = v.ship;
+    const id = v.nextId++;
+    if (type === 'lightning') {
+        const h = HAZARDS.lightning;
+        const z = ship.z + ship.speed * (h.warnS + 0.5) + 20;
+        const side = v.random() < 0.5 ? -1 : 1;
+        const x = clamp(v.course.xAt(z) + side * (20 + v.random() * 10), -HALF_WIDTH - 15, HALF_WIDTH + 15);
+        v.hazards.push({ id, type, x, z, radius: h.radius, age: 0, strikeIn: h.warnS, struck: false, harmless: true });
+        events.push({ type: 'lightningWarn', id, x, z });
+        return;
+    }
+    const z = ship.z + 85 + v.random() * 10;
+    const x = clamp(v.course.xAt(z) + (v.random() - 0.5) * 4, -HALF_WIDTH + 2, HALF_WIDTH - 2);
+    v.hazards.push({ id, type: 'debris', x, z, radius: HAZARDS.debris.radius, age: 0, drift: (v.random() - 0.5) * 0.6 });
+}
+
 /** Hazard weights now: rogue waves get more common as the sea gets rougher (pulse). */
 function hazardWeights(v) {
     const w = {};
-    for (const [type, h] of Object.entries(HAZARDS)) w[type] = h.weight;
+    for (const [type, h] of Object.entries(HAZARDS)) if (h.weight > 0) w[type] = h.weight;
     w.wave = HAZARDS.wave.weight * (SWELL_WEIGHT_MIN + (SWELL_WEIGHT_MAX - SWELL_WEIGHT_MIN) * v.swell);
     return w;
 }
@@ -160,9 +203,10 @@ function spawnCargo(v) {
     const r = v.cargoRandom;
     const ship = v.ship;
     for (let tries = 0; tries < 5; tries++) {
-        const x = (r() * 2 - 1) * (HALF_WIDTH - 5);
-        const z = ship.z + SPAWN_AHEAD * (0.85 + 0.15 * r());
-        const blocked = v.hazards.some((hz) => Math.abs(hz.x - x) < CARGO.keepClear + (hz.halfWidth || hz.radius || 0) && Math.abs(hz.z - z) < 15);
+        // Breath mode: on the path (a reward for following it), between the gates.
+        const z = v.course ? ship.z + 75 + 10 * r() : ship.z + SPAWN_AHEAD * (0.85 + 0.15 * r());
+        const x = v.course ? v.course.xAt(z) : (r() * 2 - 1) * (HALF_WIDTH - 5);
+        const blocked = v.hazards.some((hz) => Math.abs(hz.x - x) < (hz.type === 'reef' ? 4 : CARGO.keepClear) + (hz.halfWidth || hz.radius || 0) && Math.abs(hz.z - z) < 15);
         if (blocked) continue;
         v.cargo.push({ id: v.nextId++, x, z, age: 0, taken: false, takenAge: 0 });
         return;
@@ -173,7 +217,7 @@ function hit(v, hz, events) {
     const ship = v.ship;
     const h = HAZARDS[hz.type];
     ship.hull = Math.max(0, ship.hull - h.damage);
-    ship.hitTimer = HIT_RECOVER_S;
+    ship.hitTimer = v.course ? 0 : HIT_RECOVER_S; // breath mode: the path is laid in time, keep the speed
     ship.invulnerable = INVULNERABLE_S;
     if (hz.type === 'wave') ship.spin = 1;
     v.hits++;
@@ -197,12 +241,27 @@ function step(v, dt, input) {
     const breathT = clamp(Number.isFinite(input.breathTension) ? input.breathTension : 0.5, 0, 1);
     const pulseT = Number.isFinite(input.pulseTension) ? clamp(input.pulseTension, 0, 1) : breathT;
     const tension = clamp(Number.isFinite(input.tension) ? input.tension : breathT, 0, 1);
-    const sync = clamp(Number(input.sync) || 0, 0, 1);
+    let sync = clamp(Number(input.sync) || 0, 0, 1);
+    if (v.course) {
+        // How close the ship keeps to the breathing path (1 on it, 0 a gate width off).
+        const off = Math.abs(ship.x - v.course.xAt(ship.z));
+        const follow = v.phase === 'storm' && v.course.phase !== 'warmup' ? clamp(1 - off / 6, 0, 1) : 0;
+        v.follow = (v.follow || 0) + (follow - (v.follow || 0)) * (1 - Math.exp(-dt / FOLLOW_TAU_S));
+        sync = v.follow;
+    }
     v.sync = v.phase === 'storm' ? sync : 0;
 
     if (v.phase === 'storm') {
         v.time += dt;
-        v.S = Math.max(0, v.S - (dt / v.stormLengthS) * calmRate(v, tension, sync));
+        if (v.course) {
+            // Breath mode: the storm length is a time limit; following the path down to calm
+            // breathing pulls the storm down (progress), and calm breaks it up.
+            v.S = Math.max(0, v.S - dt / v.stormLengthS);
+            v.S = Math.min(v.S, 1 - COURSE_PULL * v.course.progress());
+            if (v.course.calm) v.S = Math.max(0, v.S - (dt * (1 - COURSE_PULL)) / CALM_BREAK_S);
+        } else {
+            v.S = Math.max(0, v.S - (dt / v.stormLengthS) * calmRate(v, tension, sync));
+        }
         if (sync > IN_STEP_SYNC) v.inStepS += dt;
         if (v.S <= 0) {
             v.phase = 'ending';
@@ -220,16 +279,29 @@ function step(v, dt, input) {
     v.wind = v.S * (0.6 + 0.4 * breathT) * (1 - LANE_WIND * v.sync);
     v.waves = v.S * (0.6 + 0.4 * pulseT);
     v.swell += (pulseT - v.swell) * (1 - Math.exp(-dt / SWELL_TAU_S));
-    v.windTurnIn -= dt;
-    if (v.windTurnIn <= 0) {
-        v.windDir = -v.windDir;
-        v.windTurnIn = 15 + v.random() * 15;
+    if (v.course) {
+        // The eyes set the wind direction (smoothly); it does not move the ship.
+        const want = Number.isFinite(input.windDir) ? clamp(input.windDir, -1, 1) : v.windDir;
+        v.windDir += (want - v.windDir) * (1 - Math.exp(-dt / 0.6));
+    } else {
+        v.windTurnIn -= dt;
+        if (v.windTurnIn <= 0) {
+            v.windDir = -v.windDir;
+            v.windTurnIn = 15 + v.random() * 15;
+        }
     }
 
-    // Ship sideways motion: steering target + wind drift; gusts kick.
-    const targetVx = steer * STEER_SPEED + v.windDir * v.wind * WIND_DRIFT;
-    ship.vx += (targetVx - ship.vx) * (1 - Math.exp(-dt / STEER_RESPONSE_S));
-    if (input.gust && v.phase === 'storm') {
+    // Ship sideways motion. Breath mode: towards the chest position (null: hold course).
+    // Eyes: steering target + wind drift; gusts kick.
+    if (v.course) {
+        const shipX = Number.isFinite(input.shipX) ? input.shipX : null;
+        const targetX = shipX == null || v.phase !== 'storm' ? ship.x : clamp(shipX * AMP_M, -HALF_WIDTH, HALF_WIDTH);
+        ship.vx = ((targetX - ship.x) * (1 - Math.exp(-dt / BREATH_RESPONSE_S))) / dt;
+    } else {
+        const targetVx = steer * STEER_SPEED + v.windDir * v.wind * WIND_DRIFT;
+        ship.vx += (targetVx - ship.vx) * (1 - Math.exp(-dt / STEER_RESPONSE_S));
+    }
+    if (input.gust && v.phase === 'storm' && !v.course) {
         const strength = clamp(Number(input.gust.strength) || 0.5, 0, 1);
         ship.vx += v.windDir * GUST_KICK * strength * Math.max(0.3, v.S);
         v.gusts++;
@@ -252,8 +324,28 @@ function step(v, dt, input) {
     }
     ship.z += ship.speed * dt;
 
+    // Breath mode: the path and its gates ahead; judge the gates passed.
+    if (v.course && v.phase === 'storm') {
+        v.course.quiet = v.S <= SPAWN_STOP_S;
+        for (const r of v.course.update(ship.x, ship.z, SHIP_RADIUS)) v.hazards.push({ id: v.nextId++, age: 0, ...r });
+        for (const e of v.course.drain()) events.push(e);
+    }
+
     // Spawning: fewer and fewer as the storm fades.
-    if (v.phase === 'storm' && v.S > SPAWN_STOP_S && v.time >= (v.quietS || 0)) {
+    if (v.course) {
+        if (v.phase === 'storm' && v.S > SPAWN_STOP_S && v.time >= (v.quietS || 0)) {
+            v.spawnDebt += dt * BREATH_SPAWN_RATE * (0.4 + 0.6 * v.S);
+            v.lightningDebt += dt * BREATH_LIGHTNING_RATE * v.S;
+            if (v.spawnDebt >= 1) {
+                v.spawnDebt -= 1;
+                spawnBreath(v, 'debris', events);
+            }
+            if (v.lightningDebt >= 1) {
+                v.lightningDebt -= 1;
+                spawnBreath(v, 'lightning', events);
+            }
+        }
+    } else if (v.phase === 'storm' && v.S > SPAWN_STOP_S && v.time >= (v.quietS || 0)) {
         v.spawnDebt += dt * SPAWN_RATE_MAX * (0.25 + 0.75 * v.S) * (1 - LANE_SPAWN * sync);
         while (v.spawnDebt >= 1) {
             v.spawnDebt -= 1;
@@ -287,7 +379,12 @@ function step(v, dt, input) {
     // Hazards move and collide.
     for (const hz of v.hazards) {
         hz.age += dt;
-        if (hz.type === 'debris') hz.x = clamp(hz.x + (hz.drift + v.windDir * v.wind) * dt, -HALF_WIDTH, HALF_WIDTH);
+        if (hz.type === 'debris') {
+            // Breath mode: the eyes' wind blows debris at a strength set by the storm only (a calm
+            // body must not take the wind away from the eyes).
+            const push = v.course ? v.windDir * DEBRIS_WIND * (0.5 + 0.5 * v.S) : v.windDir * v.wind;
+            hz.x = clamp(hz.x + (hz.drift + push) * dt, -HALF_WIDTH - 10, HALF_WIDTH + 10);
+        }
         if (hz.type === 'wave') hz.z -= HAZARDS.wave.speed * dt;
         if (hz.type === 'lightning') hz.strikeIn -= dt; // keeps counting after a hit (bolt fades)
         if (hz.hit) continue;
@@ -296,7 +393,7 @@ function step(v, dt, input) {
                 hz.struck = true;
                 events.push({ type: 'strike', id: hz.id, x: hz.x, z: hz.z });
                 const d = Math.hypot(ship.x - hz.x, ship.z - hz.z);
-                if (d < hz.radius + SHIP_RADIUS && ship.invulnerable <= 0) hit(v, hz, events);
+                if (d < hz.radius + SHIP_RADIUS && ship.invulnerable <= 0 && !hz.harmless) hit(v, hz, events);
             }
             continue;
         }
@@ -326,6 +423,9 @@ function result(v) {
         hull: Math.round(v.ship.hull),
         gusts: v.gusts,
         inStepS: Math.round(v.inStepS),
+        control: v.control,
+        gatesOk: v.course ? v.course.gatesOk : null,
+        gatesTotal: v.course ? v.course.gatesTotal : null,
         cargo: v.picked,
         score,
     };

@@ -46,6 +46,15 @@ class BreathDetector {
         this.inhale = null;     // { start, peak } while breathing in
     }
 
+    /** Flip which way is "in" (breath mode check-in found the trace upside down). */
+    setSign(sign) {
+        if (sign === this.sign) return;
+        this.sign = sign;
+        this.reset();
+        this.peaks = [];
+        this.starts = [];
+    }
+
     /** Seed the sharp test with inhale peaks from the calm check-in. */
     seedPeaks(peaks) {
         this.peaks = peaks.filter((p) => p > 0).slice(-SHARP_HISTORY);
@@ -416,4 +425,112 @@ class GuideSync {
     }
 }
 
-module.exports = { BreathDetector, CheckIn, TensionModel, GuideSync, guideValue, pearson, median, SHARP_RATIO, NO_BREATH_MS, GUIDE_PERIOD_MS };
+// ---- breath mode: chest level as a position ------------------------------------------------
+
+const MID_WINDOW_MS = 12000;     // middle of the breath = (min + max) / 2 over this window
+const POS_TAU_MS = 150;
+const POS_STALE_MS = 1000;
+const POS_LIMIT = 1.8;
+const DEPTH_MIN_SAMPLES = 60;
+
+/**
+ * Chest level as a steering position: 0 in the middle of the breath, +1 at the top of a normal
+ * (check-in) breath, -1 at the bottom. The middle follows the last 12 s (posture and trace drift);
+ * the scale is the check-in breath depth, so a deeper breath swings further and a lighter one less.
+ */
+class ChestPosition {
+    constructor({ sign = 1 } = {}) {
+        this.sign = sign;
+        this.samples = [];      // { t, v } with the sign applied
+        this.depth = null;      // full breath depth (peak to trough) of a normal breath
+        this.pos = null;
+        this.t = null;
+    }
+
+    setSign(sign) {
+        if (sign === this.sign) return;
+        this.sign = sign;
+        for (const s of this.samples) s.v = -s.v;
+        this.pos = null;
+    }
+
+    setDepth(depth) {
+        if (Number.isFinite(depth) && depth > 0) this.depth = depth;
+    }
+
+    push(t, raw) {
+        if (!Number.isFinite(raw) || !Number.isFinite(t)) return;
+        const last = this.samples[this.samples.length - 1];
+        if (last && t <= last.t) return;
+        this.samples.push({ t, v: raw * this.sign });
+        while (this.samples.length && this.samples[0].t < t - 2 * MID_WINDOW_MS) this.samples.shift();
+    }
+
+    /**
+     * Typical breath depth from the trace between t0 and t1: median range of windows about one
+     * breath long (periodMs * 1.2), stepped by a third of that. Null if too little trace.
+     */
+    estimateDepth(t0, t1, periodMs = 5000) {
+        const win = clamp(periodMs * 1.2, 4000, 12000);
+        const pts = this.samples.filter((s) => s.t >= t0 && s.t <= t1);
+        if (pts.length < DEPTH_MIN_SAMPLES || t1 - t0 < win) return null;
+        const ranges = [];
+        for (let a = t0; a + win <= t1 + 1; a += win / 3) {
+            let lo = Infinity;
+            let hi = -Infinity;
+            for (const s of pts) {
+                if (s.t < a || s.t > a + win) continue;
+                if (s.v < lo) lo = s.v;
+                if (s.v > hi) hi = s.v;
+            }
+            if (hi > lo) ranges.push(hi - lo);
+        }
+        return median(ranges);
+    }
+
+    /** Position now (-1.8..1.8), smoothed; null when the trace is stale or the depth unknown. */
+    value(t) {
+        const s = this.samples;
+        if (!s.length || t - s[s.length - 1].t > POS_STALE_MS || !(this.depth > 0)) {
+            this.pos = null;
+            this.t = t;
+            return null;
+        }
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (let i = s.length - 1; i >= 0 && s[i].t >= t - MID_WINDOW_MS; i--) {
+            if (s[i].v < lo) lo = s[i].v;
+            if (s[i].v > hi) hi = s[i].v;
+        }
+        const mid = (lo + hi) / 2;
+        const raw = clamp((s[s.length - 1].v - mid) / (this.depth / 2), -POS_LIMIT, POS_LIMIT);
+        const dt = this.t == null ? 0 : Math.max(0, t - this.t);
+        this.t = t;
+        this.pos = this.pos == null ? raw : this.pos + (raw - this.pos) * (1 - Math.exp(-dt / POS_TAU_MS));
+        return this.pos;
+    }
+}
+
+/**
+ * Which way is "in" on this camera's chest trace: correlate the trace with breathing cues
+ * (start t0, period, 50% in) over a small lag range. Returns { sign, r } (sign 0 if unclear).
+ */
+function detectSign(samples, t0, periodMs, count, { maxLagMs = 1500, minR = 0.3 } = {}) {
+    const t1 = t0 + periodMs * count;
+    let best = { r: 0, lag: 0 };
+    for (let lag = 0; lag <= maxLagMs; lag += 100) {
+        const a = [];
+        const b = [];
+        for (const s of samples) {
+            if (s.t < t0 + lag || s.t > t1 + lag) continue;
+            a.push(s.v);
+            b.push(guideValue(s.t - lag, t0, periodMs, 0.5));
+        }
+        if (a.length < 30) continue;
+        const r = pearson(a, b);
+        if (Math.abs(r) > Math.abs(best.r)) best = { r, lag };
+    }
+    return { sign: Math.abs(best.r) >= minR ? Math.sign(best.r) : 0, r: best.r, lagMs: best.lag };
+}
+
+module.exports = { BreathDetector, CheckIn, TensionModel, GuideSync, ChestPosition, detectSign, guideValue, pearson, median, SHARP_RATIO, NO_BREATH_MS, GUIDE_PERIOD_MS };

@@ -4,9 +4,11 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Calm the storm by calming yourself.** Steer a small sailing ship through a storm with your
-**eyes**, while your body sets the weather: calm breathing calms the wind, and a calm pulse
-(optional) calms the waves. A lighthouse shows a slow breathing pace you can follow. The storm
-also fades by itself, so every voyage ends in a calm sea.
+**breath**: breathe in and it sails right, breathe out and it sails left. Sail through the gaps
+in the rocks: they come further apart, so you must breathe slower to pass them, deeper at first,
+then lighter, until your breathing is calm and the storm breaks up. Your **eyes turn the wind** to
+blow wreckage off the path, and a calm pulse (optional) calms the waves. Prefer the eyes? Eye
+steering is a setting. The storm also ends by itself, so every voyage ends in a calm sea.
 
 Built for the DEV.to Presage SmartSpectra SDK Challenge (Round Two) with the
 [Presage SmartSpectra SDK](https://physiology.presagetech.com), Electron and three.js.
@@ -19,20 +21,35 @@ Built for the DEV.to Presage SmartSpectra SDK Challenge (Round Two) with the
 
 ## How it plays
 
+**Breath mode (default)**
+
+| Your body (from the camera) | In the game |
+|---|---|
+| Breathing in / out | The ship sails right / left |
+| Breathing slower (to reach the gaps in the rocks, between a red and a green light) | The gaps come further apart, wider, then closer to the middle (lighter breaths); calm breathing breaks the storm up |
+| Where you look (left / centre / right) | The wind direction: it blows floating wreckage off the path |
+| Pulse (only if you opt in) | Wave height and the red lamp on the mast |
+| Eyes closed for 1.5 s | Pause |
+
+Setting "show the path as a light on the water" (off by default) makes it easier.
+
+**Eye mode (setting "Steer the ship with: Eyes"; also used by the guided tour)**
+
 | Your body (from the camera) | In the game |
 |---|---|
 | Where you look (eyes, and head if you like) | The ship steers left and right |
 | Breathing: slow and even | The wind drops |
 | A sharp breath | A gust pushes the ship sideways |
-| Pulse (only if you opt in) | Wave height, rogue waves, and the red lamp on the mast |
+| Pulse (only if you opt in) | Wave height and the red lamp on the mast |
 | Breathing in step with the lighthouse | The storm calms faster and a calm lane opens |
 | Eyes closed for 1.5 s | Pause |
 
 - **The goal is the calm**, not the score. Most of the score is for how soon you calmed the storm.
-- Keep clear of rocks, debris, rogue waves and lightning. Hits cost hull and points.
+- Keep clear of rocks, debris and lightning. Hits cost hull and points.
 - **Lost cargo** (yellow crates) gives a small bonus. It is a side task.
-- Before the voyage: a short eye calibration (look at three dots) and a 10 s check-in
-  (breathe normally) that sets your own baseline.
+- Before the voyage: a short eye calibration (look at three dots) and a check-in that sets your
+  own baseline: 10 s of normal breathing, and in breath mode two breaths with a ring (it finds
+  which way your chest trace goes and how late it comes).
 - All the sound is made live (rain, wind, sea, the bow cutting the waves, thunder). There are no
   sound, image or model files.
 
@@ -50,8 +67,9 @@ npm start
 
 On the start screen choose one of:
 
-- **Guided tour (no camera)**: a 3-minute tour with captions that shows every feature. It uses
-  made-up signals, so it needs no camera and no API key. Enter skips the check-in.
+- **Guided tour (no camera)**: a 3-minute tour with captions that shows every feature of the
+  steering mode chosen in Settings (breath by default). It uses made-up signals, so it needs no
+  camera and no API key. Enter skips the check-in.
 - **Play with keyboard only**: no camera, no key.
 - **Sail with the camera**: paste your API key once; it is kept encrypted on your computer
   (Electron `safeStorage`). For development, a `.env` file with `SMARTSPECTRA_API_KEY=` also
@@ -65,8 +83,10 @@ calibrate again.
 
 | Mode | Steering | Other keys |
 |---|---|---|
-| Camera | look left / right | close your eyes 1.5 s to pause; look at the middle to sail on |
-| Keyboard | arrow keys | `[` / `]` calmer / tenser, `G` gust, hold `B` = in step with the lighthouse |
+| Camera, breath mode | breathe in / out (eyes turn the wind) | close your eyes 1.5 s to pause; look at the middle to sail on |
+| Keyboard, breath mode | hold Space or Up = breathe in | ← → turn the wind |
+| Camera, eye mode | look left / right | close your eyes 1.5 s to pause; look at the middle to sail on |
+| Keyboard, eye mode | arrow keys | `[` / `]` calmer / tenser, `G` gust, hold `B` = in step with the lighthouse |
 | Guided tour | an autopilot steers after the steering demo | Enter skips the check-in |
 
 All modes: **Esc** pauses (Esc again: back to the menu), **Space** continues, **M** mutes the
@@ -134,7 +154,9 @@ src/processor.js     samples -> steering, tension, gust and pause events
 src/gaze.js          iris position between the eye corners, calibration
 src/calm.js          breath detector, calm check-in, tension model, lighthouse guide
 src/storm.js         voyage simulation (pure, seeded): storm, hazards, cargo, score
-src/replay.js        sample recording and playback (guided tour)
+src/course.js        breath mode: the breathing path, its rock gates and pace (pure)
+src/replay.js        sample recording and playback (eye-mode guided tour)
+src/breath-tour.js   breath-mode guided tour: a made-up player made live
 src/audio.js         sound made live with Web Audio
 src/render3d.js      three.js scene: ocean, sky, ship, hazards, rain, birds, lighthouse
 src/render3d-*.js    GLSL shaders and lightning
