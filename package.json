@@ -22,7 +22,8 @@
     "start": "npm run build && electron .",
     "smoke": "npm run build && electron . --smoke",
     "test": "node --test \"test/*.test.js\"",
-    "eval-probe": "node tools/eval-probe.js"
+    "eval-probe": "node tools/eval-probe.js",
+    "dist": "npm run build && npx --yes electron-builder@26.18.0 --win --x64 --publish never"
   },
   "dependencies": {
     "@smartspectra/node-sdk": "3.5.0",
@@ -31,5 +32,45 @@
   "devDependencies": {
     "electron": "43.9.2",
     "esbuild": "^0.25.0"
+  },
+  "build": {
+    "appId": "com.valbarov.throughthestorm",
+    "productName": "Through the Storm",
+    "copyright": "Copyright (c) 2026 Vadim Albarov (MIT). SmartSpectra SDK: Presage Technologies, under its Terms of Service.",
+    "directories": {
+      "output": "release"
+    },
+    "asar": false,
+    "npmRebuild": false,
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "dist/game.bundle.js",
+      "samples/tour.json",
+      "LICENSE",
+      "package.json",
+      "!node_modules/@smartspectra/node-sdk-linux-*/**",
+      "!node_modules/@smartspectra/node-sdk-darwin-*/**",
+      "!node_modules/three/**",
+      "!node_modules/koffi/src/**",
+      "!node_modules/koffi/vendor/**",
+      "!node_modules/koffi/doc/**",
+      "!node_modules/koffi/build/koffi/{darwin,freebsd,linux,musl,openbsd}_*/**",
+      "!node_modules/koffi/build/koffi/win32_{arm64,ia32}/**"
+    ],
+    "win": {
+      "target": [
+        "zip",
+        "portable"
+      ],
+      "icon": "build/icon.png",
+      "signExecutable": false
+    },
+    "artifactName": "Through-the-Storm-${version}-win-x64.${ext}",
+    "portable": {
+      "artifactName": "Through-the-Storm-${version}-win-x64-portable.${ext}",
+      "splashImage": "build/splash.bmp"
+    }
   }
 }

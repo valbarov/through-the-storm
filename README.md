@@ -55,8 +55,24 @@ Setting "show the path as a light on the water" (off by default) makes it easier
 
 ## Quick start
 
+### Download and play (Windows 10 or 11, x64; nothing to install)
+
+1. Download **Through-the-Storm-0.1.0-win-x64-portable.exe** from the
+   [latest release](https://github.com/valbarov/through-the-storm/releases/latest).
+2. Double-click it. The file is not code-signed, so Windows may show "Windows protected your PC":
+   choose **More info**, then **Run anyway**.
+3. A picture of the ship shows while the game unpacks (about 30 seconds). Then the start screen
+   opens. **Guided tour (no camera)** and **Play with keyboard only** need no key and no camera.
+
+For a faster start, download the `.zip` from the same page, extract it, and run
+`Through the Storm.exe` in the folder. For camera play you need a **webcam** and a **SmartSpectra
+API key** (from [physiology.presagetech.com](https://physiology.presagetech.com)); paste the key
+on the start screen.
+
+### From source
+
 You need **Windows 10 or 11 (x64)**, **Node.js 24 or newer**, and for camera play a **webcam** and
-a **SmartSpectra API key** (from [physiology.presagetech.com](https://physiology.presagetech.com)).
+a **SmartSpectra API key**.
 
 ```bash
 git clone https://github.com/valbarov/through-the-storm.git
@@ -121,6 +137,7 @@ points the SDK sends, not the camera picture: good for screen recordings), reduc
 npm test           # unit tests: signals, gaze, calm, course, storm, replay, tours, sound mix, camera feed
 npm run build      # bundle src/ into dist/game.bundle.js (npm start does this too)
 npm run smoke      # open the game without a camera and run a short keyboard voyage
+npm run dist       # Windows packages in release/: a one-file .exe and a .zip (electron-builder)
 ```
 
 Smoke options (`npx electron . --smoke ...`):
