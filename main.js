@@ -34,6 +34,18 @@ const SMOKE_SAMPLE = process.argv.includes('--smoke-sample');
 const SMOKE_WAIT_AFTER_MS = argNum('smoke-wait', 0); // extra wait before the picture
 // Smoke runs use their own profile, so they never touch the player's logbook or settings.
 if (SMOKE) app.setPath('userData', path.join(require('os').tmpdir(), 'through-the-storm-smoke'));
+// --smoke-feed[=canvas]: bench the camera feed (see below); --show: smoke with a visible window,
+// so the page draws at its real frame rate.
+const SMOKE_FEED = (() => {
+    const a = process.argv.find((x) => x === '--smoke-feed' || x.startsWith('--smoke-feed='));
+    return a ? a.split('=')[1] || 'auto' : '';
+})();
+const SMOKE_SHOW = process.argv.includes('--show');
+if (SMOKE && SMOKE_FEED) {
+    // The feed bench never opens the real camera: Chromium's test pattern at --cam-fps (20).
+    app.commandLine.appendSwitch('use-fake-device-for-media-stream', `fps=${argNum('cam-fps', 20)}`);
+    app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
+}
 const SHOT_TENSION = argNum('shot-tension', 0.5);
 const SHOT_SYNC = argNum('shot-sync', 0); // 0..1 simulated lighthouse sync (held for the picture)
 const SMOKE_WAIT_MS = 3000;
@@ -225,7 +237,7 @@ function createWindow() {
         minHeight: 620,
         title: 'Through the Storm',
         backgroundColor: '#0a1520',
-        show: !SMOKE,
+        show: !SMOKE || SMOKE_SHOW,
         webPreferences: {
             preload: require.resolve('@smartspectra/node-sdk/preload'),
             contextIsolation: true,
@@ -290,6 +302,25 @@ function createWindow() {
                     win.webContents.executeJavaScript(`window.__game.gustIn(${Math.max(0, waitMs - 350)})`).catch(() => {});
                 }
                 await new Promise((r) => setTimeout(r, waitMs));
+                // --smoke-feed[=auto|canvas]: camera feed bench with Chromium's fake camera, e.g.
+                // electron . --smoke --show --smoke-feed --cam-fps=20   (no real camera, no SDK, no key)
+                // --smoke-feed=sdk or sdk-canvas: camera mode with the real SDK (key from .env) on
+                // the fake camera, worker feed or page-timer feed.
+                if (SMOKE_FEED.startsWith('sdk')) {
+                    try {
+                        const f = await win.webContents.executeJavaScript(`window.__game.smokeCamera(${argNum('feed-s', 20)}, ${JSON.stringify(SMOKE_FEED === 'sdk-canvas' ? 'canvas' : 'auto')}, ${argNum('read-buffer', 0)}, ${argNum('burn-ms', 0)}, ${argNum('burn-every', 1)})`);
+                        console.log(`[smoke] camera: ${JSON.stringify(f)}`);
+                    } catch (err) {
+                        console.log('[smoke] camera run failed:', err.message || err);
+                    }
+                } else if (SMOKE_FEED) {
+                    try {
+                        const f = await win.webContents.executeJavaScript(`window.__game.feedBench(${argNum('feed-s', 12)}, ${JSON.stringify(SMOKE_FEED)}, ${argNum('budget', 0)}, ${argNum('burn-ms', 0)})`);
+                        console.log(`[smoke] feed: ${JSON.stringify(f)}`);
+                    } catch (err) {
+                        console.log('[smoke] feed bench failed:', err.message || err);
+                    }
+                }
                 if (process.argv.includes('--bench')) {
                     try {
                         const b = await win.webContents.executeJavaScript(`window.__game.bench(90, ${argNum('budget', 0)})`);
@@ -348,7 +379,8 @@ app.whenReady().then(() => {
         const url = (details && details.requestingUrl) || (wc && wc.getURL()) || '';
         const mediaTypes = (details && details.mediaTypes) || [];
         const cameraOnly = mediaTypes.length === 1 && mediaTypes[0] === 'video';
-        callback(!SMOKE && permission === 'media' && cameraOnly && url.startsWith('file://'));
+        // Smoke runs get no camera, but for the feed bench (it runs with Chromium's fake camera).
+        callback((!SMOKE || Boolean(SMOKE_FEED)) && permission === 'media' && cameraOnly && url.startsWith('file://'));
     });
     createWindow();
 });

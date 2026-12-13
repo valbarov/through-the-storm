@@ -90,6 +90,8 @@
   #instruments { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); display: none; gap: 10px; align-items: stretch; background: rgba(5, 14, 22, 0.6); padding: 8px; border-radius: 10px; }
   #instruments.on { display: flex; }
   #cam { width: 192px; height: 108px; object-fit: cover; transform: scaleX(-1); border-radius: 6px; background: #000; }
+  #camDots { width: 192px; height: 108px; border-radius: 6px; display: none; }
+  #previewDots { width: 100%; max-height: 46vh; aspect-ratio: 16 / 9; border-radius: 6px; display: none; margin: 0 auto; }
   #camNote { width: 192px; height: 108px; display: none; align-items: center; justify-content: center; border-radius: 6px; background: #13202b; color: #8fa9bc; font-size: 13px; text-align: center; }
   .gauge { width: 230px; display: flex; flex-direction: column; justify-content: space-between; }
   .gauge .label { font-size: 13px; color: #9cc4e0; display: flex; justify-content: space-between; }
@@ -117,6 +119,7 @@
   <div id="tourCaption"><span class="tag">TOUR</span><span id="tourText"></span></div>
   <div id="instruments">
     <video id="cam" autoplay muted playsinline></video>
+    <canvas id="camDots" width="384" height="216"></canvas>
     <div id="camNote">Sample recording<br>(no video is stored)</div>
     <div class="gauge">
       <div class="label"><span>Breathing</span><span class="value" id="rateValue">–</span></div>
@@ -180,6 +183,7 @@
             <label><input type="checkbox" id="setHead"> Steer with eyes and head (off: eyes only)</label>
             <label>Sound <select id="setSound"><option value="off">Off</option><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select> <span class="note">(M mutes during play)</span></label>
             <label><input type="checkbox" id="setSignals"> Show camera and signals during the voyage</label>
+            <label><input type="checkbox" id="setFaceDots"> Hide my face: show only the face points the SDK sends, not the camera picture (for screen recordings)</label>
             <label><input type="checkbox" id="setReduced"> Reduced motion</label>
           </div>
         </details>
@@ -198,6 +202,7 @@
     <div class="panel">
       <h2>Sit so the camera sees your face, shoulders and upper chest</h2>
       <video id="preview" autoplay muted playsinline></video>
+      <canvas id="previewDots" width="960" height="540"></canvas>
       <p class="big" id="framingText">Starting the camera…</p>
       <p class="note">Esc: back to the menu</p>
     </div>

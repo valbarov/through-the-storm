@@ -33,7 +33,7 @@ Built for the DEV.to Presage SmartSpectra SDK Challenge (Round Two) with the
 
 Setting "show the path as a light on the water" (off by default) makes it easier.
 
-**Eye mode (setting "Steer the ship with: Eyes"; also used by the guided tour)**
+**Eye mode (setting "Steer the ship with: Eyes")**
 
 | Your body (from the camera) | In the game |
 |---|---|
@@ -87,7 +87,7 @@ calibrate again.
 | Keyboard, breath mode | hold Space or Up = breathe in | ← → turn the wind |
 | Camera, eye mode | look left / right | close your eyes 1.5 s to pause; look at the middle to sail on |
 | Keyboard, eye mode | arrow keys | `[` / `]` calmer / tenser, `G` gust, hold `B` = in step with the lighthouse |
-| Guided tour | an autopilot steers after the steering demo | Enter skips the check-in |
+| Guided tour | a made-up player steers (breath mode: its breathing is made live; eye mode: an autopilot after the steering demo) | Enter skips the check-in |
 
 All modes: **Esc** pauses (Esc again: back to the menu), **Space** continues, **M** mutes the
 sound, **Enter** skips the ending. F9 (camera mode, for development) records a signal sample.
@@ -97,14 +97,15 @@ sound, **Enter** skips the ending. F9 (camera mode, for development) records a s
 On the start screen: use my pulse, the lighthouse breathing guide, SDK telemetry (off by default,
 this session only). Under **Settings**: storm length (2 / 4 / 6 min), calm help, steering
 sensitivity, steer with eyes and head or eyes only, sound (off / low / normal / high), show the
-camera and signals panel, reduced motion.
+camera and signals panel, **hide my face** (the panel and the set-up screen show only the face
+points the SDK sends, not the camera picture: good for screen recordings), reduced motion.
 
 ## Privacy and safety
 
 - The camera starts only when you press **Sail with the camera**, and runs only during set-up and
   the voyage.
 - **No video is saved or sent by this game.** Signal values stay in memory and are dropped when
-  the voyage ends.
+  the voyage ends. The face points for "hide my face" are only drawn, never stored or recorded.
 - The SDK contacts Presage servers, for example to check the API key. SDK telemetry is off unless
   you tick the box. See Presage's
   [telemetry and privacy page](https://smartspectra.presagetech.com/docs/telemetry-and-privacy).
@@ -117,7 +118,7 @@ camera and signals panel, reduced motion.
 ## Development
 
 ```bash
-npm test           # unit tests: signals, gaze, calm, storm simulation, replay, tour, sound mix
+npm test           # unit tests: signals, gaze, calm, course, storm, replay, tours, sound mix, camera feed
 npm run build      # bundle src/ into dist/game.bundle.js (npm start does this too)
 npm run smoke      # open the game without a camera and run a short keyboard voyage
 ```
@@ -133,10 +134,13 @@ Smoke options (`npx electron . --smoke ...`):
 | `--smoke-audio=<dir>` | render 5 sound scenes to WAV files and print their loudness |
 | `--smoke-bow` | print the bow motion and bow splash rate at three sea states |
 | `--bench` | time 90 frames of the 3D scene |
+| `--show --smoke-feed[=canvas] [--cam-fps=20] [--burn-ms=<ms>]` | bench the camera feed on Chromium's test camera (no real camera, no SDK, no key) |
+| `--show --smoke-feed=sdk [--burn-ms=<ms> --burn-every=<n>]` | camera mode with the real SDK on the test camera (needs a key in `.env`): frames per second the SDK took |
 
 Smoke runs use a temporary profile, so they do not touch your logbook or key.
-The guided tour is built by `node tools/make-tour.js` (writes `samples/tour.json`);
-`node tools/check-tour.js` runs it through the real signal processor and storm.
+The breath-mode guided tour is made live by `src/breath-tour.js`. The eye-mode tour is built by
+`node tools/make-tour.js` (writes `samples/tour.json`); `node tools/check-tour.js` runs it
+through the real signal processor and storm.
 
 The full design, the measured numbers from the probes and the playtest changes are in
 [docs/DESIGN.md](docs/DESIGN.md).
@@ -149,7 +153,7 @@ preload.js           bridge for the page
 index.html           start screen, calibration, HUD, pause, logbook
 src/game.js          screens, run flow, frame loop
 src/sdk-source.js    camera + SmartSpectra session -> samples; restart watchdog
-src/steady-feed.js   steady 30 fps camera copy for the SDK
+src/steady-feed.js   steady 30 fps camera copy for the SDK (made in a worker)
 src/processor.js     samples -> steering, tension, gust and pause events
 src/gaze.js          iris position between the eye corners, calibration
 src/calm.js          breath detector, calm check-in, tension model, lighthouse guide
@@ -158,6 +162,7 @@ src/course.js        breath mode: the breathing path, its rock gates and pace (p
 src/replay.js        sample recording and playback (eye-mode guided tour)
 src/breath-tour.js   breath-mode guided tour: a made-up player made live
 src/audio.js         sound made live with Web Audio
+src/face-dots.js     "hide my face": draws the SDK face points instead of the camera picture
 src/render3d.js      three.js scene: ocean, sky, ship, hazards, rain, birds, lighthouse
 src/render3d-*.js    GLSL shaders and lightning
 src/render2d.js      Canvas 2D fallback renderer

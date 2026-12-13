@@ -1,7 +1,8 @@
 // src/sdk-source.js — the live signal source: camera + SmartSpectra session -> samples
 // (the format in src/processor.js).
 //
-// - The game owns the camera stream; the SDK gets a steady 30 fps copy (src/steady-feed.js).
+// - The game owns the camera stream; the SDK gets a steady 30 fps copy made in a worker
+//   (src/steady-feed.js).
 // - Watchdog: a frame gap of ~2 s or error 8 "processing failed" leaves the SDK session dead
 //   with no event (Round 1). No output for STALL_MS, a retryable error, or the error status
 //   rebuilds the session (same camera stream), with back-off.
@@ -22,6 +23,7 @@ const MIN_GAP_MS = 1000;
 const MAX_GAP_MS = 10000;
 const GOOD_SESSION_MS = 30000;
 const TICK_MS = 250;
+const READ_BUFFER_FRAMES = 4; // waiting frames for the SDK's reader (about 130 ms of busy page)
 
 let mod = null;
 function sdk() {
@@ -61,6 +63,28 @@ function withTimeout(promise, ms, label) {
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * The SDK reads the frames on the page, with a MediaStreamTrackProcessor it makes in start().
+ * By default that reader holds one waiting frame: each time the page is busy for longer than a
+ * frame (a slow scene draw, a pause of the browser), a frame is lost, and a few lost frames a
+ * second bring the SDK under its 25 frames/s limit (kFrameRateTooLow). While the SDK starts,
+ * its reader gets room for a few frames: after a busy moment it catches up, and the frames keep
+ * their own time stamps. Call the returned function to put the browser's own class back.
+ */
+function roomForWaitingFrames(frames = READ_BUFFER_FRAMES) {
+    const Original = globalThis.MediaStreamTrackProcessor;
+    if (typeof Original !== 'function') return () => {};
+    class Roomy extends Original {
+        constructor(init) {
+            super({ maxBufferSize: frames, ...init });
+        }
+    }
+    globalThis.MediaStreamTrackProcessor = Roomy;
+    return () => {
+        if (globalThis.MediaStreamTrackProcessor === Roomy) globalThis.MediaStreamTrackProcessor = Original;
+    };
+}
+
 /** Friendly text for SDK validation codes the player can fix. */
 const HINTS = {
     kChestNotVisible: 'Sit back a little so the camera sees your shoulders and upper chest.',
@@ -75,16 +99,19 @@ const HINTS = {
     kFaceNotForward: 'Face the screen.',
     kTooDark: 'It is too dark. Turn on a light in front of you.',
     kTooBright: 'There is too much light. Avoid a bright window behind or in front of you.',
-    kFrameRateTooLow: 'The camera is slow. More light helps; the game also lowers its graphics.',
+    kFrameRateTooLow: 'The camera pictures come too slowly. The game lowers its graphics; more light also helps.',
     kExcessiveMotion: 'Hold still for a moment.',
     kCameraTuning: 'The camera is adjusting…',
 };
 
 class SdkSource {
     /**
-     * options: { apiKey, usePulse, telemetry, onSample(sample), onStream(stream), onLog(text) }
+     * options: { apiKey, usePulse, telemetry, onSample(sample), onStream(stream), onLog(text),
+     *   onLandmarks(points, frameW, frameH, now) } — onLandmarks gets the newest face points for
+     *   the "Hide my face" view only; they are not samples, so they are never recorded.
      */
-    constructor({ apiKey, usePulse = false, telemetry = false, onSample, onStream, onLog }) {
+    constructor({ apiKey, usePulse = false, telemetry = false, onSample, onStream, onLog, onLandmarks }) {
+        this.onLandmarks = onLandmarks || null;
         this.apiKey = apiKey;
         this.usePulse = usePulse;
         this.telemetry = telemetry;
@@ -104,6 +131,7 @@ class SdkSource {
         this.failure = null;
         this.fatal = null;
         this.gates = {};
+        this.frames = { taken: 0, refused: 0 };
         this.chain = Promise.resolve();
         this.ticker = null;
     }
@@ -199,10 +227,26 @@ class SdkSource {
             if (retryable) this.failure = this.failure || `error ${code}`;
             else this.fatal = { code, message };
         }));
+        // Frames the SDK core took / refused (per frame the page read back for it): for the log.
+        s.on('frameSentThrough', guard((sent) => {
+            if (sent) this.frames.taken++;
+            else this.frames.refused++;
+        }));
         try {
             await this.ensureCamera();
+            if (this.feed && this.feed.failed && this.stream) {
+                // The worker feed died: go on with the page-timer feed (same camera stream).
+                this.log(`worker feed failed (${this.feed.failed}); using the page-timer feed`);
+                this.feed.stop();
+                this.feed = new SteadyFeed(this.stream, { mode: 'canvas' });
+            }
             s.useMediaStream(this.feed ? this.feed.stream : this.stream);
-            await s.start();
+            const restore = SdkSource.readBuffer > 1 ? roomForWaitingFrames(SdkSource.readBuffer) : () => {};
+            try {
+                await s.start();
+            } finally {
+                restore();
+            }
         } catch (err) {
             if (this.sdk === s) this.sdk = null;
             try {
@@ -250,10 +294,13 @@ class SdkSource {
         const face = m.face || {};
         const breathing = m.breathing || {};
         const cardio = m.cardio || {};
+        let newest = null;
         for (const { s } of this.fresh(face.landmarks, 'landmarks')) {
             const gz = gazeFromLandmarks(s.value || [], this.frameWidth, this.frameHeight);
             if (gz) this.onSample({ k: 'gaze', t: now, raw: gz.raw, open: gz.open, head: gz.head });
+            newest = s.value;
         }
+        if (newest && this.onLandmarks) this.onLandmarks(newest, this.frameWidth, this.frameHeight, now);
         for (const { s, t } of this.fresh(breathing.upperTrace, 'chest')) {
             const v = Number(s.value);
             if (Number.isFinite(v)) this.onSample({ k: 'chest', t, v });
@@ -276,6 +323,7 @@ class SdkSource {
         if (now - this.sessionStart > GOOD_SESSION_MS) this.gapMs = MIN_GAP_MS;
         if (now - this.sessionStart < this.gapMs) return;
         let reason = this.failure;
+        if (!reason && this.feed && this.feed.failed) reason = 'camera feed failed';
         if (!reason && this.lastOutput == null && now - this.sessionStart > STARTUP_SILENCE_MS) reason = 'no SDK output after start';
         if (!reason && this.lastOutput != null && now - this.lastOutput > STALL_MS) reason = 'SDK output stopped';
         if (!reason || this.fatal) return;
@@ -300,4 +348,6 @@ class SdkSource {
     }
 }
 
-module.exports = { SdkSource, HINTS };
+SdkSource.readBuffer = READ_BUFFER_FRAMES; // benches may set 1 (the browser's default)
+
+module.exports = { SdkSource, HINTS, roomForWaitingFrames };

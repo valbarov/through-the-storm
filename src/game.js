@@ -14,10 +14,12 @@
 
 const { SignalProcessor } = require('./processor');
 const { SdkSource } = require('./sdk-source');
+const { SteadyFeed } = require('./steady-feed');
 const { ReplaySource, Recorder } = require('./replay');
 const { BreathTourSource } = require('./breath-tour');
 const { createVoyage, step, result, etaSeconds, autopilot, SETTINGS } = require('./storm');
 const { SoundEngine, BowSplash, mixLevels, rogueNear, VOLUMES } = require('./audio');
+const { drawFaceDots } = require('./face-dots');
 const { guideValue } = require('./calm');
 const { AMP_M } = require('./course');
 const { Renderer } = require('./render3d');
@@ -50,7 +52,7 @@ const SETTINGS_KEY = 'tts.settings';
 const CALIB_KEY = 'tts.calibration';
 // Scene size in pixels (see Renderer.setPixelBudget). Bench, Intel integrated GPU, 2467x1545
 // window: full size 31 ms/frame (GPU saturated, the SDK starved); 1.2 M pixels 6-12 ms.
-const PIXEL_BUDGETS = [1200000, 800000];
+const PIXEL_BUDGETS = [1200000, 800000, 500000];
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -81,7 +83,7 @@ const G = {
 // ---- settings ------------------------------------------------------------------------------
 
 function loadSettings() {
-    const base = { control: 'breath', showPath: false, stormLength: 'normal', calmHelp: 'normal', sensitivity: 'medium', reducedMotion: false, showSignals: true, guide: true, steerHead: true, usePulse: false, sound: 'normal' };
+    const base = { control: 'breath', showPath: false, stormLength: 'normal', calmHelp: 'normal', sensitivity: 'medium', reducedMotion: false, showSignals: true, faceDots: false, guide: true, steerHead: true, usePulse: false, sound: 'normal' };
     try {
         return { ...base, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') };
     } catch {
@@ -128,6 +130,12 @@ function bindSettings() {
     $('setGuide').onchange = () => {
         G.settings.guide = $('setGuide').checked;
         saveSettings();
+    };
+    $('setFaceDots').checked = Boolean(G.settings.faceDots);
+    $('setFaceDots').onchange = () => {
+        G.settings.faceDots = $('setFaceDots').checked;
+        saveSettings();
+        showCameraViews();
     };
     $('setReduced').checked = G.settings.reducedMotion;
     $('setReduced').addEventListener('change', () => {
@@ -199,7 +207,7 @@ function show(name) {
     $('hud').classList.toggle('on', name === 'voyage' || name === 'pause');
     const signals = G.settings.showSignals && G.mode && G.mode !== 'keyboard' && (name === 'voyage' || name === 'pause' || name === 'checkin');
     $('instruments').classList.toggle('on', Boolean(signals));
-    $('cam').style.display = G.mode === 'camera' ? 'block' : 'none';
+    showCameraViews();
     $('camNote').style.display = G.mode === 'sample' ? 'flex' : 'none';
     $('pulseBox').style.display = G.proc && G.proc.usePulse ? 'flex' : 'none';
     $('sampleTag').style.display = G.mode === 'sample' && name !== 'consent' && name !== 'logbook' ? 'block' : 'none';
@@ -259,6 +267,7 @@ async function startCamera() {
             $('cam').srcObject = stream;
         },
         onLog: (text) => console.log('[sdk]', text),
+        onLandmarks: onFacePoints,
     });
     G.framing.okSince = null;
     show('framing');
@@ -341,6 +350,7 @@ async function stopSource() {
     if (src && typeof src.stop === 'function') await src.stop().catch((err) => console.warn(err));
     $('preview').srcObject = null;
     $('cam').srcObject = null;
+    G.face = null;
 }
 
 async function toMenu() {
@@ -1065,6 +1075,35 @@ function toggleRecording() {
 const SMOKE = params.get('smoke') === '1';
 const nextFrame = SMOKE ? (fn) => setTimeout(() => fn(performance.now()), FRAME_MS) : requestAnimationFrame;
 
+// ---- "Hide my face": the SDK face points instead of the camera picture ------------------------
+
+/** Newest face points from the SDK (memory only, replaced each time, never stored). */
+function onFacePoints(points, frameW, frameH, now) {
+    const f = G.face || (G.face = { rate: 0 });
+    if (f.t != null && now > f.t) {
+        const r = 1000 / (now - f.t);
+        f.rate = f.rate ? f.rate + (r - f.rate) * 0.1 : r;
+    }
+    Object.assign(f, { points, frameW, frameH, t: now });
+}
+
+/** Camera picture or face points, in the signals panel and the framing screen. */
+function showCameraViews() {
+    const cam = G.mode === 'camera';
+    const dots = cam && Boolean(G.settings.faceDots);
+    $('cam').style.display = cam && !dots ? 'block' : 'none';
+    $('camDots').style.display = dots ? 'block' : 'none';
+    $('preview').style.display = dots ? 'none' : 'block';
+    $('previewDots').style.display = dots ? 'block' : 'none';
+    if (!dots) G.face = null;
+}
+
+function drawFaceViews(now) {
+    if (G.mode !== 'camera' || !G.settings.faceDots) return;
+    if (G.screen === 'framing') drawFaceDots($('previewDots'), G.face, now);
+    if ($('instruments').classList.contains('on')) drawFaceDots($('camDots'), G.face, now);
+}
+
 function frame(now) {
     nextFrame(frame);
     if (now - G.lastFrame < FRAME_MS - 2) return;
@@ -1080,6 +1119,7 @@ function frame(now) {
         else if (G.screen === 'voyage' && G.voyage) updateVoyage(c, events, now, dt);
         else if (G.screen === 'pause') updatePause(c, now);
         if (c && $('instruments').classList.contains('on')) drawSignals(c);
+        drawFaceViews(now);
         if (c && G.mode === 'camera') watchCameraSpeed(c, now);
         if (c && G.mode === 'camera') logCamera(c, now);
         if (G.tour) updateCaption(now);
@@ -1111,20 +1151,26 @@ function logCamera(c, now) {
     if (!G.lastRateLog) G.lastRateLog = now;
     if (now - G.lastRateLog < 10000) return;
     const s = (now - G.lastRateLog) / 1000;
-    const feed = G.source && G.source.feed ? G.source.feed.stats : null;
-    const prev = G.lastFeedStats || { pictures: 0, sent: 0 };
-    const line = feed ? `camera ${((feed.pictures - prev.pictures) / s).toFixed(1)}/s, to SDK ${((feed.sent - prev.sent) / s).toFixed(1)}/s` : 'no feed';
+    const f = G.source && G.source.feed;
+    const feed = f ? { ...f.stats, ...(G.source.frames || {}) } : null;
+    const prev = G.lastFeedStats || { pictures: 0, sent: 0, taken: 0, refused: 0 };
+    const per = (k) => (((feed[k] || 0) - (prev[k] || 0)) / s).toFixed(1);
+    // camera = new pictures; feed = frames made for the SDK; SDK took = frames the page read
+    // back and the SDK accepted (under about 25/s it says kFrameRateTooLow).
+    const line = feed ? `camera ${per('pictures')}/s, feed ${per('sent')}/s (${f.mode}${f.way ? '/' + f.way : ''}), SDK took ${per('taken')}/s, refused ${per('refused')}/s` : 'no feed';
     console.info(`[feed] ${line}, game ${(G.frames / s).toFixed(1)} fps, scene ${G.renderer.renderer.domElement.width}x${G.renderer.renderer.domElement.height}, SDK restarts ${G.source ? G.source.restarts : 0}`);
-    G.lastFeedStats = feed ? { ...feed } : null;
+    G.lastFeedStats = feed;
     G.frames = 0;
     G.lastRateLog = now;
 }
 
 /**
- * The SDK reads every camera frame back from the GPU in this page. kFrameRateTooLow has two
- * causes. The page is busy (the feed itself sends < 27 frames/s): draw the scene with fewer
- * pixels, one step at most every 5 s, for this session. Or the camera itself is slow (usually too
- * little light): graphics do not help, the hint asks for light.
+ * The SDK reads every feed frame on this page. kFrameRateTooLow has two causes. The page is
+ * busy, so the SDK's reader loses frames: draw the scene with fewer pixels, one step at most
+ * every 5 s, for this session. Or the camera stopped giving pictures for a while (the worker
+ * feed then sends less than 30/s): graphics do not help.
+ * (Playtest 5: the old rule called everything above 24 feed frames/s "camera side", so the
+ * graphics never went down while the page-timer feed gave the SDK 25-27/s.)
  */
 function watchCameraSpeed(c, now) {
     if (c.validName !== 'kFrameRateTooLow') return;
@@ -1135,13 +1181,17 @@ function watchCameraSpeed(c, now) {
     G.lastBudgetDrop = now;
     const sent = feed.sentFps(now);
     const cam = feed.cameraFps(now);
-    if (sent >= 24) {
-        console.info(`[perf] SDK says slow; feed sends ${sent}/s, camera gives ${cam}/s: camera side (light)`);
+    if (feed.mode === 'worker' && sent < 27) {
+        console.info(`[perf] SDK says slow; the camera stalls (feed ${sent}/s, camera ${cam}/s): camera side`);
         return;
     }
     const next = PIXEL_BUDGETS.find((x) => x < G.pixelBudget);
-    if (!next) return;
-    console.info(`[perf] page busy (feed ${sent}/s): scene pixels ${G.pixelBudget} -> ${next}`);
+    if (!next) {
+        if (!G.lowestLogged) console.info(`[perf] SDK says slow (feed ${sent}/s, camera ${cam}/s); the graphics are already at the lowest step`);
+        G.lowestLogged = true;
+        return;
+    }
+    console.info(`[perf] SDK says slow, page busy (feed ${sent}/s, camera ${cam}/s): scene pixels ${G.pixelBudget} -> ${next}`);
     G.pixelBudget = next;
     G.renderer.setPixelBudget(next);
     toast('Lowering the graphics so the camera keeps up.', 2500);
@@ -1379,6 +1429,132 @@ window.__game = {
             clearInterval(timer);
             resolve({ screen: G.screen, calibration: G.proc.calibration ? { wEye: +G.proc.calibration.wEye.toFixed(1), wHead: +G.proc.calibration.wHead.toFixed(1), noise: +G.proc.calibration.noise.toFixed(3) } : null });
         }, ms));
+    },
+    /**
+     * Smoke run of camera mode with the real SDK on Chromium's fake camera (needs a key; there
+     * is no face, so the game stays on the framing screen). Checks that the SDK takes the feed
+     * and reports frames per second over the last `seconds`: camera, feed, SDK, game.
+     */
+    async smokeCamera(seconds = 20, feedMode = 'auto', readBuffer = 0, burnMs = 0, burnEvery = 1) {
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        $('optPulse').checked = true;
+        SteadyFeed.defaultMode = feedMode;
+        if (readBuffer) SdkSource.readBuffer = readBuffer;
+        await startCamera();
+        if (!G.source) return { started: false, message: $('msg').textContent };
+        let frames = 0;
+        let on = true;
+        const raf = () => {
+            frames++;
+            // burnMs: a made-up busy page (every `burnEvery`-th frame blocks the page this long).
+            if (burnMs && frames % burnEvery === 0) for (const end = performance.now() + burnMs; performance.now() < end; );
+            if (on) requestAnimationFrame(raf);
+        };
+        requestAnimationFrame(raf);
+        const names = new Set();
+        const watch = setInterval(() => names.add(G.proc && G.proc.valid ? G.proc.valid.name : '?'), 250);
+        await sleep(6000); // camera, feed and SDK warm up
+        const src = G.source;
+        const t0 = performance.now();
+        const a = { ...src.feed.stats, ...src.frames };
+        const f0 = frames;
+        await sleep(seconds * 1000);
+        const s = (performance.now() - t0) / 1000;
+        const b = { ...src.feed.stats, ...src.frames };
+        on = false;
+        clearInterval(watch);
+        const per = (k) => +((b[k] - a[k]) / s).toFixed(1);
+        const c = G.renderer.renderer.domElement;
+        const out = {
+            started: true,
+            screen: G.screen,
+            feedMode: src.feed.mode + (src.feed.way ? `/${src.feed.way}` : ''),
+            readBuffer: SdkSource.readBuffer,
+            camera: per('pictures'),
+            feed: per('sent'),
+            sdkTaken: per('taken'),
+            sdkRefused: per('refused'),
+            game: +((frames - f0) / s).toFixed(1),
+            scene: `${c.width}x${c.height}`,
+            valid: [...names],
+            restarts: src.restarts,
+            feedFailed: src.feed.failed,
+        };
+        await stopSource();
+        return out;
+    },
+    /**
+     * Smoke bench of the camera feed under the real page load (Chromium's fake camera, no SDK,
+     * no key): the voyage draws as in play, the feed runs in `mode` ('auto' | 'canvas'), and a
+     * reader takes every feed frame the way the SDK does (draw + full read-back on the page).
+     * Resolves with frames per second: camera, feed, reader (mean and worst second), game.
+     */
+    async feedBench(seconds = 12, mode = 'auto', budget = 0, burnMs = 0) {
+        if (budget) G.renderer.setPixelBudget(budget);
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false });
+        const feed = new SteadyFeed(stream, { mode });
+        const track = feed.stream.getVideoTracks()[0].clone();
+        const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+        const canvas = new OffscreenCanvas(1, 1);
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const readTimes = [];
+        let frames = 0;
+        let on = true;
+        (async () => {
+            while (on) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                if (!value) continue;
+                if (canvas.width !== value.codedWidth || canvas.height !== value.codedHeight) {
+                    canvas.width = value.codedWidth;
+                    canvas.height = value.codedHeight;
+                }
+                ctx.drawImage(value, 0, 0);
+                ctx.getImageData(0, 0, value.codedWidth, value.codedHeight);
+                value.close();
+                readTimes.push(performance.now());
+            }
+        })().catch((err) => console.warn('[feed] bench reader failed:', err));
+        const raf = () => {
+            frames++;
+            // burnMs: a made-up busy page (each frame blocks the page this long), as on a slow GPU.
+            for (const end = performance.now() + burnMs; performance.now() < end; );
+            if (on) requestAnimationFrame(raf);
+        };
+        requestAnimationFrame(raf);
+        await sleep(3000); // camera and feed warm up
+        const t0 = performance.now();
+        const a = { ...feed.stats };
+        const f0 = frames;
+        await sleep(seconds * 1000);
+        const t1 = performance.now();
+        const s = (t1 - t0) / 1000;
+        const b = { ...feed.stats };
+        const inWindow = readTimes.filter((t) => t >= t0 && t < t1);
+        let worst = Infinity;
+        for (let w = t0; w + 1000 <= t1; w += 1000) worst = Math.min(worst, inWindow.filter((t) => t >= w && t < w + 1000).length);
+        on = false;
+        const c = G.renderer.renderer.domElement;
+        const out = {
+            mode: feed.mode,
+            camera: +((b.pictures - a.pictures) / s).toFixed(1),
+            feed: +((b.sent - a.sent) / s).toFixed(1),
+            read: +(inWindow.length / s).toFixed(1),
+            readWorstSecond: worst,
+            game: +((frames - f0) / s).toFixed(1),
+            scene: `${c.width}x${c.height}`,
+            failed: feed.failed,
+        };
+        try {
+            await reader.cancel();
+        } catch {
+            // already closed
+        }
+        track.stop();
+        feed.stop();
+        for (const t of stream.getTracks()) t.stop();
+        return out;
     },
     /** Smoke bench: draw `frames` frames of the current voyage, waiting for the GPU each time. */
     bench(frames = 90, budget = 0) {

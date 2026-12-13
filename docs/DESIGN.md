@@ -175,7 +175,8 @@ an "in step" bar.
   (2467x1545), so those reads waited, the SDK reported kFrameRateTooLow and stalled. Now the scene
   is drawn at most 1.2 M pixels (6-14 ms) and stretched; on kFrameRateTooLow the game steps down
   to 0.8 M, then 0.5 M, for the session, but only when the feed itself sends < 27 frames/s (page
-  busy). Pause title says "The camera is too slow" for that code.
+  busy; rule changed in playtest 5, see below). Pause title says "The camera is too slow" for
+  that code.
 - **Playtest 3 log** (session.log): the camera itself gave 19.8 pictures/s indoors. A feed change
   (forward pictures as they come, fill only gaps) gave the SDK ~24 fps -> kFrameRateTooLow all
   the time; reverted to the fixed 30 fps feed. Calibration got 0 samples (validation flipping
@@ -191,6 +192,32 @@ an "in step" bar.
 - `session.log` in the app data folder: camera/feed/game rates every 10 s, validation changes,
   SDK restarts, calibration noise, graphics steps. No body values. Deleted with the data.
 
+### Playtest 5 fix (2026-12-12): "The camera is too slow" while recording a video
+
+- Log: camera 16-19 pictures/s (dim room), game 25-27 fps, feed only 23-27 frames/s, the SDK
+  flipping between kOk and kFrameRateTooLow (its limit is about 25/s); the game paused again
+  and again. The feed ran on a page timer, so every late page frame cost a feed frame, and the
+  SDK's own reader on the page lost more. The step-down rule called it "camera side" and did
+  nothing.
+- **Feed in a worker** (`src/steady-feed.js`): a Worker reads the camera track and writes 30
+  frames/s on its own clock. It also copies each picture to plain RGBA memory, so the SDK's
+  reader on the page has no GPU read-back to do. The page-timer feed stays as the fallback.
+- **Room for waiting frames** (`src/sdk-source.js`): the SDK's reader gets a buffer of 4 frames
+  (the browser default is 1), so a busy moment on the page delays frames and does not lose them.
+- **Step-down rule**: with a steady feed, kFrameRateTooLow means the page is busy: 1.2 M ->
+  0.8 M -> 0.5 M pixels. Only a camera that stops for a while counts as "camera side".
+- Checks with the real SDK on Chromium's test camera at 20 fps (no face, framing screen;
+  `npm run build; npx electron . --smoke --show --smoke-feed=sdk`, or `=sdk-canvas` for the old
+  feed; `--burn-ms=60 --burn-every=10` makes a busy page). Frames/s the SDK took:
+
+  | page | page-timer feed | worker feed |
+  | --- | --- | --- |
+  | normal | 27.1 | 30.0 |
+  | busy (60 ms block every 10th frame) | 19.4, 1 SDK restart | 29.9, no restart |
+
+  A page that is busy all the time (20 ms block in every frame) still starves the reader
+  (about 16/s); the step-down rule is for that case. The log line now shows "SDK took N/s".
+
 - The lighthouse showed your breath in the lamp and the guide in the halo; the player could not
   tell which to follow (playtest 4). Now with the guide on, the whole lighthouse is the guide;
   your breath is the line on the breathing chart, with the guide drawn behind it as a dashed line.
@@ -202,6 +229,15 @@ an "in step" bar.
   dots sit at 10/50/90% (big, sure signal), steering still turns fully at 25/75% (gain =
   dotSpread 0.4 / zone 0.25), a calibration with noise > 0.35 is retried with "turn your head a
   little", and after 3 tries the best one under 0.6 is used with a warning.
+
+### Hide my face (2026-12-11, user request)
+
+For a demo video without showing the player: setting "Hide my face" (off by default). The
+signals panel and the framing screen show the live SDK face landmarks (478 points, irises in
+yellow) on a dark box instead of the camera picture, with "SmartSpectra face points · N/s" and
+"camera picture hidden"; "no face points" after 700 ms without new points. It also proves the
+SDK is live. The points come from `SdkSource` through `onLandmarks` (newest only, memory only),
+not as samples, so F9 recordings never contain them. `src/face-dots.js`, `test/face-dots.test.js`.
 
 ### End banner (2026-12-11, user request)
 
